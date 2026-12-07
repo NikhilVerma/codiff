@@ -37,19 +37,25 @@ const { getOpenCodeCommand } = require('./opencode.cjs');
  */
 
 /**
+ * Claude Code and Codex speak ACP through an adapter package. The adapter is a
+ * Node script, and it runs on the app's own Node runtime.
+ */
+const ACP_ADAPTER_PACKAGES = /** @type {const} */ ({
+  claude: '@agentclientprotocol/claude-agent-acp',
+  codex: '@agentclientprotocol/codex-acp',
+});
+
+/**
  * `getAcpCommand` returns the command that starts an agent as an ACP process.
  *
- * Claude Code speaks ACP through an adapter package, and the adapter runs on
- * the app's own Node runtime. OpenCode has ACP built in.
+ * Claude Code and Codex start through their adapter. OpenCode has ACP built in.
  *
  * @param {Agent} agent
  * @returns {{args: Array<string>; command: string; env?: Record<string, string>}}
  */
 const getAcpCommand = (agent) => {
-  if (agent.id === 'claude') {
-    const adapterRoot = dirname(
-      require.resolve('@agentclientprotocol/claude-agent-acp/package.json'),
-    );
+  if (agent.id === 'claude' || agent.id === 'codex') {
+    const adapterRoot = dirname(require.resolve(`${ACP_ADAPTER_PACKAGES[agent.id]}/package.json`));
     return {
       args: [join(adapterRoot, 'dist', 'index.js')],
       command: process.execPath,
@@ -62,7 +68,7 @@ const getAcpCommand = (agent) => {
   }
   // User-facing: shown in the chat when the chosen agent can't be used for it.
   throw new Error(
-    `Chat doesn't work with ${agent.label} yet. Switch the agent to Claude Code or OpenCode in the settings.`,
+    `Chat doesn't work with ${agent.label} yet. Switch the agent to Claude Code, Codex or OpenCode in the settings.`,
   );
 };
 

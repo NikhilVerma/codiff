@@ -52,6 +52,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "^0.115.0",
+    "@agentclientprotocol/codex-acp": "2.13.0",
     "@agentclientprotocol/sdk": "^2.12.1",
     "@assistant-ui/react": "0.15.38",
     "electron-squirrel-startup": "^1.0.1",
