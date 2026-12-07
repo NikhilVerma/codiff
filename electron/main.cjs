@@ -14,6 +14,7 @@ const {
   nativeTheme,
   screen,
   shell,
+  webContents,
 } = require('electron');
 const squirrelStartup = require('electron-squirrel-startup');
 const {
@@ -73,7 +74,8 @@ const {
   watchConfig,
   writeConfig,
 } = require('./config.cjs');
-const { readReviewChatReply } = require('./review-chat.cjs');
+const { createReviewChatAgents } = require('./review-chat-agent.cjs');
+const { readStoredReviewChat, writeStoredReviewChat } = require('./review-chat-store.cjs');
 const { releasePageUrl } = require('./update-check.cjs');
 const { createUpdater, resolveUpdateStrategy } = require('./updater.cjs');
 const { parseReviewUrl, resolveReviewUrl } = require('./review-source.cjs');
@@ -96,6 +98,7 @@ const {
   takeLaunchOptions,
   getLaunchPath,
 } = require('./main/command-line.cjs');
+const { getCodeStamp, getLaunchEnvironment } = require('./main/source-checkout.cjs');
 const { createSkillInstaller } = require('./main/agent-skill.cjs');
 const { createEditorOpener } = require('./main/editor.cjs');
 const { createDefinitionSearchCoordinator } = require('./definition-search.cjs');
@@ -148,7 +151,11 @@ const { createWalkthroughProgressReporter } = require('./walkthrough-progress.cj
  * @typedef {import('../core/types.ts').RepositoryState} RepositoryState
  * @typedef {import('./window-identity.cjs').WindowIdentity} WindowIdentity
  * @typedef {{direction: string; name: string; owner: string; repo: string}} GitHubRemote
- * @typedef {{repositoryPath?: string; launchOptions?: CodiffLaunchOptions}} SingleInstanceAdditionalData
+ * @typedef {{
+ *   repositoryPath?: string;
+ *   launchOptions?: CodiffLaunchOptions;
+ *   sourceCheckout?: {codeStamp: number; launchEnvironment: Record<string, string | undefined>};
+ * }} SingleInstanceAdditionalData
  * @typedef {{args: Array<string>; command: string}} EditorCommand
  * @typedef {{launchOptions: CodiffLaunchOptions; pullRequestNumber: number | null; repositoryPath: string | null}} ParsedCommandLineArguments
  */
@@ -1333,6 +1340,7 @@ const createWindow = (
     windowRepositoryRequests.delete(webContentsId);
     windowLaunchOptions.delete(webContentsId);
     windowHandoffKeys.delete(webContentsId);
+    reviewChatAgents.closeWindow(webContentsId);
     if (!quitting) {
       Menu.setApplicationMenu(buildApplicationMenu());
     }
@@ -1646,12 +1654,17 @@ const checkForUpdatesFromMenu = async () => {
   }
 };
 
+// Only a copy run from the source checkout can be older than the code on disk.
+const sourceCheckout = app.isPackaged
+  ? undefined
+  : { codeStamp: getCodeStamp(root), launchEnvironment: getLaunchEnvironment() };
 const initialLaunchOptions = squirrelStartup ? undefined : takeLaunchOptions();
 const lock =
   initialLaunchOptions &&
   app.requestSingleInstanceLock({
     launchOptions: initialLaunchOptions,
     repositoryPath: getLaunchPath(),
+    ...(sourceCheckout ? { sourceCheckout } : {}),
   });
 
 if (!initialLaunchOptions || !lock) {
@@ -1744,6 +1757,14 @@ if (!initialLaunchOptions || !lock) {
   app.on('second-instance', async (event, commandLine, workingDirectory, additionalData) => {
     await startup;
     const data = /** @type {SingleInstanceAdditionalData} */ (additionalData || {});
+    if (sourceCheckout && data.sourceCheckout?.codeStamp !== sourceCheckout.codeStamp) {
+      // The checkout was rebuilt after this copy started. It starts again from
+      // the new code, and opens what the new launch asked for.
+      Object.assign(process.env, data.sourceCheckout?.launchEnvironment);
+      app.relaunch();
+      app.quit();
+      return;
+    }
     const launchOptions =
       data.launchOptions || getCommandLineLaunchOptions(commandLine, workingDirectory);
     if (
@@ -2203,33 +2224,32 @@ ipcMain.handle('codiff:getFeatureFlags', async (event) => {
   };
 });
 
-ipcMain.handle('codiff:askReviewChat', async (event, request) => {
+const reviewChatAgents = createReviewChatAgents((webContentsId, chatEvent) => {
+  const contents = webContents.fromId(webContentsId);
+  if (contents && !contents.isDestroyed()) {
+    contents.send('codiff:reviewChatEvent', chatEvent);
+  }
+});
+
+ipcMain.handle('codiff:promptReviewChat', async (event, request) => {
   const agent = await resolveRequestAgent(event.sender.id);
-  const agentOptions = getAgentOptions(agent);
-  const handoffKeys = windowHandoffKeys.get(event.sender.id);
-  const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
-  const launchOptions = windowLaunchOptions.get(event.sender.id);
-  const state = await readRepositoryStateWithConfig(
-    repositoryPath,
-    request?.source || launchOptions?.source,
-  );
-  const sessionOptions = await getReviewHandoffOptions(agent, launchOptions, handoffKeys, state);
-  const result = await readReviewChatReply(
-    state,
-    request,
-    agent,
-    agentOptions,
-    sessionOptions,
-    (text) => {
-      if (!event.sender.isDestroyed()) {
-        /** @type {import('../core/types.ts').ReviewChatReplyTextEvent} */
-        const replyText = { text, turnId: request.turnId };
-        event.sender.send('codiff:reviewChatReplyText', replyText);
-      }
-    },
-  );
+  const result = await reviewChatAgents.prompt(event.sender.id, agent, request);
   return { ...result, agentId: agent.id };
 });
+
+ipcMain.handle('codiff:cancelReviewChat', (event, reviewKey) =>
+  reviewChatAgents.cancel(event.sender.id, reviewKey),
+);
+
+ipcMain.handle('codiff:answerReviewChatPermission', (event, answer) =>
+  reviewChatAgents.answerPermission(event.sender.id, answer),
+);
+
+ipcMain.handle('codiff:readReviewChat', (_event, reviewKey) => readStoredReviewChat(reviewKey));
+
+ipcMain.handle('codiff:saveReviewChat', (_event, reviewKey, chat) =>
+  writeStoredReviewChat(reviewKey, chat),
+);
 
 ipcMain.handle('codiff:createWalkthroughCommit', async (event, request) => {
   const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();

@@ -1951,7 +1951,7 @@ html[data-codiff-platform='darwin'] .sidebar {
 .review-chat-scroller {
   display: flex;
   flex: 1;
-  flex-direction: column-reverse;
+  flex-direction: column;
   min-height: 0;
   overflow-y: auto;
   padding: 14px;
@@ -5233,4 +5233,54 @@ diffs-container .review-comment-thread {
   color: var(--danger);
   background: var(--app-bg);
   font-size: 12px;
+}
+
+.review-chat-tool {
+  background: var(--inline-code-bg);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--codiff-mono-font, ui-monospace, monospace);
+  font-size: 12px;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.review-chat-tool-title {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.review-chat-tool-title > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-chat-tool-status {
+  flex: none;
+  opacity: 0.6;
+}
+
+.review-chat-tool.is-failed .review-chat-tool-status {
+  color: var(--codiff-danger, #d1242f);
+  opacity: 1;
+}
+
+.review-chat-tool-locations,
+.review-chat-permission {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.review-chat-thought {
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.review-chat-thought p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
 }

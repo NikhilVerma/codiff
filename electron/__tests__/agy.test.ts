@@ -233,7 +233,7 @@ test('runs agy over stream-json stdin/stdout with model, effort, read-only setti
     '/repo',
     'Review this diff.',
     reviewSchema,
-    'review-chat.json',
+    'review-assistant.json',
     'Antigravity timed out.',
     {
       commandTransport: transport,

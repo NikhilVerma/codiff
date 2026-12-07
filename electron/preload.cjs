@@ -42,7 +42,12 @@ if (document.documentElement) {
 /** @type {Window['codiff']} */
 const codiff = {
   applyUpdate: () => ipcRenderer.invoke('codiff:applyUpdate'),
-  askReviewChat: (request) => ipcRenderer.invoke('codiff:askReviewChat', request),
+  answerReviewChatPermission: (answer) =>
+    ipcRenderer.invoke('codiff:answerReviewChatPermission', answer),
+  cancelReviewChat: (reviewKey) => ipcRenderer.invoke('codiff:cancelReviewChat', reviewKey),
+  promptReviewChat: (request) => ipcRenderer.invoke('codiff:promptReviewChat', request),
+  readReviewChat: (reviewKey) => ipcRenderer.invoke('codiff:readReviewChat', reviewKey),
+  saveReviewChat: (reviewKey, chat) => ipcRenderer.invoke('codiff:saveReviewChat', reviewKey, chat),
   dismissUpdate: () => ipcRenderer.invoke('codiff:dismissUpdate'),
   createWalkthroughCommit: (request) =>
     ipcRenderer.invoke('codiff:createWalkthroughCommit', request),
@@ -168,11 +173,11 @@ const codiff = {
     ipcRenderer.on('codiff:walkthroughProgress', listener);
     return () => ipcRenderer.removeListener('codiff:walkthroughProgress', listener);
   },
-  onReviewChatReplyText: (callback) => {
-    /** @param {Electron.IpcRendererEvent} _event @param {import('../core/types.ts').ReviewChatReplyTextEvent} replyText */
-    const listener = (_event, replyText) => callback(replyText);
-    ipcRenderer.on('codiff:reviewChatReplyText', listener);
-    return () => ipcRenderer.removeListener('codiff:reviewChatReplyText', listener);
+  onReviewChatEvent: (callback) => {
+    /** @param {Electron.IpcRendererEvent} _event @param {import('../core/types.ts').ReviewChatEvent} chatEvent */
+    const listener = (_event, chatEvent) => callback(chatEvent);
+    ipcRenderer.on('codiff:reviewChatEvent', listener);
+    return () => ipcRenderer.removeListener('codiff:reviewChatEvent', listener);
   },
   onRefreshRequest: (callback) => {
     const listener = () => callback();

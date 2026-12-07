@@ -141,15 +141,12 @@ const createCommitMetadataFixture = (body: string): CommitMetadata => ({
 });
 
 const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['codiff'] => ({
+  answerReviewChatPermission: vi.fn(async () => {}),
   applyUpdate: vi.fn(async () => ({
     currentVersion: '1.9.2',
     phase: 'idle' as const,
   })),
-  askReviewChat: vi.fn(async () => ({
-    agentId: 'codex' as const,
-    reason: 'Unavailable in tests.',
-    status: 'unavailable' as const,
-  })),
+  cancelReviewChat: vi.fn(async () => {}),
   completePlan: vi.fn(async () => {}),
   createWalkthroughCommit: vi.fn(async () => ({
     hash: '0000000000000000000000000000000000000000',
@@ -271,7 +268,7 @@ const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['co
   onPlanCloseRequested: vi.fn(() => () => {}),
   onRefreshRequest: vi.fn(() => () => {}),
   onRepositoryChanged: vi.fn(() => () => {}),
-  onReviewChatReplyText: vi.fn(() => () => {}),
+  onReviewChatEvent: vi.fn(() => () => {}),
   onUpdateStatusChanged: vi.fn(() => () => {}),
   onWalkthroughCommitOutput: vi.fn(() => () => {}),
   onWalkthroughProgress: vi.fn(() => () => {}),
@@ -280,6 +277,12 @@ const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['co
   openFile: vi.fn(async () => {}),
   openReleasePage: vi.fn(async () => {}),
   openRepositoryFolder: vi.fn(async () => {}),
+  promptReviewChat: vi.fn(async () => ({
+    agentId: 'codex' as const,
+    sessionId: 'session',
+    stopReason: 'end_turn',
+  })),
+  readReviewChat: vi.fn(async () => null),
   resetCodeFontSize: vi.fn(async () => {}),
   resolvePullRequestUrl: vi.fn(async () => 'https://github.com/owner/repo/pull/1'),
   saveMarkdownDocument: vi.fn(async (request) => ({
@@ -297,6 +300,7 @@ const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['co
     document: { ...request, version: 'next-version' },
     status: 'saved' as const,
   })),
+  saveReviewChat: vi.fn(async () => {}),
   setDiffStyle: vi.fn(async () => {}),
   setPullRequestFileViewed: vi.fn(async () => {}),
   setShowOutdated: vi.fn(async () => {}),

@@ -22,9 +22,10 @@ import type {
   RepositoryHistory,
   RepositoryFileDocument,
   RepositoryState,
-  ReviewChatReplyTextEvent,
-  ReviewChatRequest,
-  ReviewChatResult,
+  ReviewChatEvent,
+  ReviewChatPromptRequest,
+  ReviewChatPromptResult,
+  StoredReviewChat,
   ReviewProject,
   ReviewRequestListQuery,
   ReviewRequestPage,
@@ -53,8 +54,14 @@ declare module '*.css';
 declare global {
   interface Window {
     codiff: {
+      answerReviewChatPermission: (answer: {
+        /** Null when the reviewer dismissed the question without choosing. */
+        optionId: string | null;
+        reviewKey: string;
+        toolCallId: string;
+      }) => Promise<void>;
       applyUpdate: () => Promise<CodiffUpdateStatus>;
-      askReviewChat: (request: ReviewChatRequest) => Promise<ReviewChatResult>;
+      cancelReviewChat: (reviewKey: string) => Promise<void>;
       completePlan: (review: PlanReview, status: PlanHandoffStatus) => Promise<void>;
       createWalkthroughCommit: (
         request: WalkthroughCommitRequest,
@@ -108,9 +115,7 @@ declare global {
       onPlanCloseRequested: (callback: () => void) => () => void;
       onRefreshRequest: (callback: () => void) => () => void;
       onRepositoryChanged: (callback: (change: { root: string }) => void) => () => void;
-      onReviewChatReplyText: (
-        callback: (replyText: ReviewChatReplyTextEvent) => void,
-      ) => () => void;
+      onReviewChatEvent: (callback: (chatEvent: ReviewChatEvent) => void) => () => void;
       onUpdateStatusChanged: (callback: (status: CodiffUpdateStatus) => void) => () => void;
       onWalkthroughCommitOutput: (callback: (chunk: string) => void) => () => void;
       onWalkthroughProgress: (callback: (progress: WalkthroughProgressEvent) => void) => () => void;
@@ -119,6 +124,8 @@ declare global {
       openFile: (path: string, lineNumber?: number) => Promise<void>;
       openReleasePage: () => Promise<void>;
       openRepositoryFolder: () => Promise<void>;
+      promptReviewChat: (request: ReviewChatPromptRequest) => Promise<ReviewChatPromptResult>;
+      readReviewChat: (reviewKey: string) => Promise<StoredReviewChat | null>;
       resetCodeFontSize: () => Promise<void>;
       resolvePullRequestUrl: (value: string) => Promise<string>;
       saveMarkdownDocument: (
@@ -126,6 +133,7 @@ declare global {
       ) => Promise<SaveMarkdownDocumentResult>;
       savePlanReview: (review: PlanReview) => Promise<PlanReview>;
       saveRepositoryFile: (request: SaveRepositoryFileRequest) => Promise<SaveRepositoryFileResult>;
+      saveReviewChat: (reviewKey: string, chat: StoredReviewChat) => Promise<void>;
       setDiffStyle: (value: CodiffPreferences['diffStyle']) => Promise<void>;
       setPullRequestFileViewed: (request: SetPullRequestFileViewedRequest) => Promise<void>;
       setShowOutdated: (value: boolean) => Promise<void>;

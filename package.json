@@ -51,6 +51,9 @@
     "test:integration": "vp run build && vp run --filter '@nkzw/codiff-integration-tests' test"
   },
   "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "^0.115.0",
+    "@agentclientprotocol/sdk": "^2.12.1",
+    "@assistant-ui/react": "0.15.38",
     "electron-squirrel-startup": "^1.0.1",
     "native-keymap": "^3.3.9",
     "node-pty": "^1.1.0",

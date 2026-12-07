@@ -1,48 +1,43 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { CodiffAgentBackend } from '../../config/types.ts';
+import { describeReview, describeReviewerFocus } from '../../lib/review-chat-context.ts';
+import { applyReviewChatEvent, clearToolPermission } from '../../lib/review-chat-messages.ts';
 import { getSourceKey } from '../../lib/source.ts';
 import type {
   NarrativeWalkthrough,
   RepositoryState,
   ReviewChatAnchor,
-  ReviewChatExchange,
-  ReviewChatReplyTextEvent,
+  ReviewChatEvent,
+  ReviewChatMessage,
+  ReviewChatPart,
 } from '../../types.ts';
 
-/**
- * A `ReviewChatTurn` is one question to the agent and its reply.
- *
- * The reply fills in while the agent writes it, so a turn starts as
- * `streaming` and ends as `ready` or `error`.
- */
-export type ReviewChatTurn = {
-  agentId: CodiffAgentBackend;
-  /** The code the question was asked on. Questions typed in the chat have none. */
-  anchor?: ReviewChatAnchor;
-  error?: string;
-  id: string;
-  question: string;
-  reply: string;
-  status: 'error' | 'ready' | 'streaming';
-};
+type AgentMessage = Extract<ReviewChatMessage, { role: 'assistant' }>;
 
 /**
- * What a question is asked against: the review on screen and where the reader
- * is in its walkthrough. The app knows these, and the chat sends them along.
+ * What a message is sent against: the review on screen and where the reader
+ * is in its walkthrough. The app knows these, and the chat tells the agent.
  */
 export type ReviewChatContext = {
   agentId: CodiffAgentBackend;
   state: RepositoryState;
   walkthrough: NarrativeWalkthrough | null;
-  /** The walkthrough stop on screen, so "this stop" in a question means something. */
+  /** The walkthrough stop on screen, so "this stop" in a message means something. */
   walkthroughStopId?: string;
 };
 
 export type ReviewChatStore = ReturnType<typeof createReviewChatStore>;
 
-type TurnsByReview = Readonly<Record<string, ReadonlyArray<ReviewChatTurn>>>;
+/** One review's conversation, and the agent session that remembers it. */
+type ReviewChat = {
+  agentId?: CodiffAgentBackend;
+  /** The session the agent has already been told about the review in. A new session is told again. */
+  introducedSessionId?: string;
+  messages: ReadonlyArray<ReviewChatMessage>;
+  sessionId?: string;
+};
 
-const noTurns: ReadonlyArray<ReviewChatTurn> = [];
+const emptyChat: ReviewChat = { messages: [] };
 
 /** A review is a repository and what is being reviewed in it. Each has its own conversation. */
 export const getReviewChatKey = (state: RepositoryState) =>
@@ -55,116 +50,189 @@ const getErrorMessage = (error: unknown) =>
     '',
   );
 
+const isStreaming = (message: ReviewChatMessage | undefined): message is AgentMessage =>
+  message?.role === 'assistant' && message.status === 'streaming';
+
 /**
- * Agent runs keep no memory between calls, so the chat's memory lives here.
+ * The review chat's conversations, one per review.
  *
- * Every question is sent with the finished turns before it, and that is how
- * the agent follows a thread. The turns are kept in memory only: they last
- * while the window is open and nothing is written to disk.
+ * The agent holds its own memory of a conversation in a session. This store
+ * holds what the reviewer sees, builds it from the events the agent sends while
+ * it works, and saves it after each turn so it is still there next launch.
  *
- * The turns sit in a store outside React because a reply arrives in many small
- * pieces. Only the chat pane subscribes to them, so a growing reply redraws the
- * pane and not the diff beside it.
+ * It sits outside React because a reply arrives in many small pieces. Only the
+ * chat pane subscribes, so a growing reply redraws the pane and not the diff.
  */
 const createReviewChatStore = () => {
-  let turnsByReview: TurnsByReview = {};
+  let chats: Readonly<Record<string, ReviewChat>> = {};
+  const saved = new Map<string, Promise<void>>();
   const listeners = new Set<() => void>();
 
-  const setTurns = (next: TurnsByReview) => {
-    turnsByReview = next;
+  const getChat = (reviewKey: string | null) =>
+    (reviewKey != null && chats[reviewKey]) || emptyChat;
+
+  const setChat = (reviewKey: string, update: (chat: ReviewChat) => ReviewChat) => {
+    chats = { ...chats, [reviewKey]: update(getChat(reviewKey)) };
     for (const listener of listeners) {
       listener();
     }
   };
 
-  const updateTurn = (turnId: string, update: (turn: ReviewChatTurn) => ReviewChatTurn) => {
-    setTurns(
-      Object.fromEntries(
-        Object.entries(turnsByReview).map(([reviewKey, turns]) => [
-          reviewKey,
-          turns.map((turn) => (turn.id === turnId ? update(turn) : turn)),
-        ]),
-      ),
-    );
+  /** Changes the turn the agent is writing. Events for a turn that has ended are dropped. */
+  const updateStreamingTurn = (
+    reviewKey: string,
+    update: (parts: ReadonlyArray<ReviewChatPart>) => ReadonlyArray<ReviewChatPart>,
+  ) => {
+    setChat(reviewKey, (chat) => {
+      const last = chat.messages.at(-1);
+      return isStreaming(last)
+        ? {
+            ...chat,
+            messages: [...chat.messages.slice(0, -1), { ...last, parts: update(last.parts) }],
+          }
+        : chat;
+    });
   };
 
-  const getTurns = (reviewKey: string | null) =>
-    (reviewKey != null && turnsByReview[reviewKey]) || noTurns;
-
-  const isReplying = (reviewKey: string | null) =>
-    getTurns(reviewKey).some((turn) => turn.status === 'streaming');
-
-  /** `ask` returns false when the question wasn't sent, so a caller can keep the user's text. */
-  const ask = (context: ReviewChatContext, question: string, anchor?: ReviewChatAnchor) => {
-    const reviewKey = getReviewChatKey(context.state);
-    const trimmedQuestion = question.trim();
-    if (!trimmedQuestion || isReplying(reviewKey)) {
-      return false;
+  /** Reads a review's saved conversation once, and puts it before anything written since. */
+  const load = (reviewKey: string) => {
+    let loading = saved.get(reviewKey);
+    if (!loading) {
+      loading = window.codiff.readReviewChat(reviewKey).then((stored) => {
+        if (stored) {
+          setChat(reviewKey, (chat) => ({
+            agentId: stored.agentId,
+            introducedSessionId: stored.sessionId,
+            messages: [...stored.messages, ...chat.messages],
+            sessionId: stored.sessionId,
+          }));
+        }
+      });
+      saved.set(reviewKey, loading);
     }
+    return loading;
+  };
 
-    const turn: ReviewChatTurn = {
-      agentId: context.agentId,
-      ...(anchor ? { anchor } : {}),
-      id: crypto.randomUUID(),
-      question: trimmedQuestion,
-      reply: '',
-      status: 'streaming',
+  const isReplying = (reviewKey: string | null) => isStreaming(getChat(reviewKey).messages.at(-1));
+
+  /** Runs one turn: sends the message, and records how the agent's turn ended. */
+  const runTurn = async (context: ReviewChatContext, text: string, anchor?: ReviewChatAnchor) => {
+    const reviewKey = getReviewChatKey(context.state);
+    await load(reviewKey);
+    const chat = getChat(reviewKey);
+    // A conversation started with another agent can't be continued by this one.
+    const sessionId = chat.agentId === context.agentId ? chat.sessionId : undefined;
+    const focus = describeReviewerFocus(
+      context.state,
+      context.walkthrough,
+      context.walkthroughStopId,
+      anchor,
+    );
+    const background = [
+      ...(sessionId && sessionId === chat.introducedSessionId
+        ? []
+        : [describeReview(context.state)]),
+      ...(focus ? [focus] : []),
+    ];
+
+    const finish = (
+      end: Partial<AgentMessage>,
+      session?: { agentId: CodiffAgentBackend; sessionId: string },
+    ) => {
+      setChat(reviewKey, (current) => {
+        const last = current.messages.at(-1);
+        return {
+          ...current,
+          ...(session
+            ? {
+                agentId: session.agentId,
+                // The agent answers with a different session when it could not continue the saved one.
+                introducedSessionId:
+                  sessionId && session.sessionId !== sessionId
+                    ? current.introducedSessionId
+                    : session.sessionId,
+                sessionId: session.sessionId,
+              }
+            : {}),
+          messages: isStreaming(last)
+            ? [...current.messages.slice(0, -1), { ...last, ...end }]
+            : current.messages,
+        };
+      });
+      const ended = getChat(reviewKey);
+      if (ended.agentId && ended.sessionId) {
+        void window.codiff.saveReviewChat(reviewKey, {
+          agentId: ended.agentId,
+          messages: ended.messages,
+          sessionId: ended.sessionId,
+        });
+      }
     };
-    const earlierTurns = getTurns(reviewKey);
-    const history: ReadonlyArray<ReviewChatExchange> = earlierTurns
-      .filter((earlier) => earlier.status === 'ready')
-      .map((earlier) => ({
-        ...(earlier.anchor ? { anchor: earlier.anchor } : {}),
-        question: earlier.question,
-        reply: earlier.reply,
-      }));
 
-    setTurns({ ...turnsByReview, [reviewKey]: [...earlierTurns, turn] });
-    void window.codiff
-      .askReviewChat({
-        ...(anchor ? { anchor } : {}),
-        history,
-        question: trimmedQuestion,
-        source: context.state.source,
-        turnId: turn.id,
-        ...(context.walkthrough ? { walkthrough: context.walkthrough } : {}),
-        ...(context.walkthroughStopId ? { walkthroughStopId: context.walkthroughStopId } : {}),
-      })
-      .then(
-        (result) =>
-          (current: ReviewChatTurn): ReviewChatTurn =>
-            result.status === 'ready'
-              ? { ...current, agentId: result.agentId, reply: result.reply, status: 'ready' }
-              : { ...current, agentId: result.agentId, error: result.reason, status: 'error' },
-        (error: unknown) =>
-          (current: ReviewChatTurn): ReviewChatTurn => ({
-            ...current,
-            error: getErrorMessage(error),
-            status: 'error',
-          }),
-      )
-      .then((finish) => updateTurn(turn.id, finish));
-    return true;
+    try {
+      const result = await window.codiff.promptReviewChat({
+        prompt: [
+          ...(background.length > 0
+            ? [{ text: background.join('\n\n'), type: 'text' as const }]
+            : []),
+          { text, type: 'text' },
+        ],
+        reviewKey,
+        root: context.state.root,
+        ...(sessionId ? { sessionId } : {}),
+      });
+      finish(
+        {
+          agentId: result.agentId,
+          status: result.stopReason === 'cancelled' ? 'cancelled' : 'done',
+        },
+        result,
+      );
+    } catch (error) {
+      finish({ error: getErrorMessage(error), status: 'error' });
+    }
   };
 
   return {
-    ask,
-    getTurns,
-    isReplying,
-    receiveReplyText: ({ text, turnId }: ReviewChatReplyTextEvent) => {
-      updateTurn(turnId, (turn) => (turn.status === 'streaming' ? { ...turn, reply: text } : turn));
+    /** Answers a tool's permission question. Null refuses it without choosing an option. */
+    answerPermission: (reviewKey: string, toolCallId: string, optionId: string | null) => {
+      updateStreamingTurn(reviewKey, (parts) => clearToolPermission(parts, toolCallId));
+      void window.codiff.answerReviewChatPermission({ optionId, reviewKey, toolCallId });
     },
-    /** `retry` asks a failed turn's question again, in place of the failed turn. */
-    retry: (context: ReviewChatContext, failedTurn: ReviewChatTurn) => {
+    /** Stops the reply being written. */
+    cancel: (reviewKey: string) => {
+      void window.codiff.cancelReviewChat(reviewKey);
+    },
+    getMessages: (reviewKey: string | null) => getChat(reviewKey).messages,
+    isReplying,
+    load,
+    receiveEvent: (event: ReviewChatEvent) => {
+      updateStreamingTurn(event.reviewKey, (parts) => applyReviewChatEvent(parts, event));
+    },
+    /** `send` returns false when the message wasn't sent, so a caller can keep the reviewer's text. */
+    send: (context: ReviewChatContext, message: string, anchor?: ReviewChatAnchor) => {
       const reviewKey = getReviewChatKey(context.state);
-      if (isReplying(reviewKey)) {
-        return;
+      const text = message.trim();
+      if (!text || isReplying(reviewKey)) {
+        return false;
       }
-      setTurns({
-        ...turnsByReview,
-        [reviewKey]: getTurns(reviewKey).filter((turn) => turn.id !== failedTurn.id),
-      });
-      ask(context, failedTurn.question, failedTurn.anchor);
+
+      setChat(reviewKey, (chat) => ({
+        ...chat,
+        messages: [
+          ...chat.messages,
+          { ...(anchor ? { anchor } : {}), id: crypto.randomUUID(), role: 'user', text },
+          {
+            agentId: context.agentId,
+            id: crypto.randomUUID(),
+            parts: [],
+            role: 'assistant',
+            status: 'streaming',
+          },
+        ],
+      }));
+      void runTurn(context, text, anchor);
+      return true;
     },
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -175,16 +243,25 @@ const createReviewChatStore = () => {
   };
 };
 
-/** `useReviewChatStore` creates the window's chat store and feeds it the reply text the main process sends. */
+/** `useReviewChatStore` creates the window's chat store and feeds it the events the agent sends. */
 export function useReviewChatStore() {
   const [store] = useState(createReviewChatStore);
-  // Reply text arrives from the main process, outside React, so the store listens for it here.
-  useEffect(() => window.codiff.onReviewChatReplyText(store.receiveReplyText), [store]);
+  // Agent events arrive from the main process, outside React, so the store listens for them here.
+  useEffect(() => window.codiff.onReviewChatEvent(store.receiveEvent), [store]);
   return store;
 }
 
-export const useReviewChatTurns = (store: ReviewChatStore, reviewKey: string | null) =>
-  useSyncExternalStore(store.subscribe, () => store.getTurns(reviewKey));
+/** The review's messages. Subscribing also reads the saved conversation from disk, once. */
+export const useReviewChatMessages = (store: ReviewChatStore, reviewKey: string) => {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      void store.load(reviewKey);
+      return store.subscribe(listener);
+    },
+    [reviewKey, store],
+  );
+  return useSyncExternalStore(subscribe, () => store.getMessages(reviewKey));
+};
 
 export const useIsReviewChatReplying = (store: ReviewChatStore, reviewKey: string | null) =>
   useSyncExternalStore(store.subscribe, () => store.isReplying(reviewKey));

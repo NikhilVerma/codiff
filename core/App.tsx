@@ -421,7 +421,7 @@ export default function App({
       }
 
       setReviewChatOpen(true);
-      const asked = reviewChatStore.ask(reviewChatContext, comment.body, {
+      const asked = reviewChatStore.send(reviewChatContext, comment.body, {
         filePath: comment.filePath,
         ...(comment.lineNumber != null ? { lineNumber: comment.lineNumber } : {}),
         sectionId: comment.sectionId,

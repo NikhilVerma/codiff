@@ -751,55 +751,90 @@ export type ReviewChatAnchor = {
   startSide?: 'additions' | 'deletions';
 };
 
-/** One finished question and answer, sent back to the agent as earlier conversation. */
-export type ReviewChatExchange = {
-  anchor?: ReviewChatAnchor;
-  question: string;
-  reply: string;
-};
+/** Where a tool call is working: a file, and a line in it when the agent gives one. */
+export type ReviewChatToolLocation = { line?: number; path: string };
+
+/** One choice the agent offers when it asks whether a tool may run, such as "Allow once". */
+export type ReviewChatPermissionOption = { kind: string; name: string; optionId: string };
 
 /**
- * One turn of the review chat.
- *
- * Agent runs keep no memory, so each request carries everything the agent needs:
- * the question, the code it points at, the earlier exchanges, and the walkthrough
- * the reviewer is reading.
+ * A `ReviewChatPart` is one piece of the agent's turn, in the order it happened:
+ * something it said, something it thought, or a tool it used.
  */
-export type ReviewChatRequest = {
-  /** Left out when the question was typed in the chat box without pointing at code. */
-  anchor?: ReviewChatAnchor;
-  history: ReadonlyArray<ReviewChatExchange>;
-  question: string;
-  source?: ReviewSource;
-  /** Matches streamed reply text to the turn it belongs to. */
-  turnId: string;
-  walkthrough?: NarrativeWalkthrough;
-  /** The walkthrough stop on screen when the question was asked. */
-  walkthroughStopId?: string;
-};
-
-/** The reply written so far for one turn, sent each time more of it arrives. */
-export type ReviewChatReplyTextEvent = {
-  text: string;
-  turnId: string;
-};
-
-export type ReviewChatResult =
+export type ReviewChatPart =
+  | { text: string; type: 'text' }
+  | { text: string; type: 'thought' }
   | {
-      agentId: CodiffAgentBackend;
-      reply: string;
-      status: 'ready';
+      /** The agent's own label for the kind of work: read, edit, execute and so on. */
+      kind?: string;
+      locations: ReadonlyArray<ReviewChatToolLocation>;
+      /** Set while the agent waits for the reviewer to allow or refuse this tool call. */
+      permissionOptions?: ReadonlyArray<ReviewChatPermissionOption>;
+      status: 'completed' | 'failed' | 'in_progress' | 'pending';
+      title: string;
+      toolCallId: string;
+      type: 'tool';
+    };
+
+/** One message in a review's chat: the reviewer's, or the agent's turn that answers it. */
+export type ReviewChatMessage =
+  | {
+      /** The code the message was written on. Messages typed in the chat box have none. */
+      anchor?: ReviewChatAnchor;
+      id: string;
+      role: 'user';
+      text: string;
     }
   | {
       agentId: CodiffAgentBackend;
-      code?:
-        | 'AGY_NOT_FOUND'
-        | 'CODEX_NOT_FOUND'
-        | 'CLAUDE_NOT_FOUND'
-        | 'OPENCODE_NOT_FOUND'
-        | 'PI_NOT_FOUND';
-      reason: string;
-      status: 'unavailable';
+      error?: string;
+      id: string;
+      parts: ReadonlyArray<ReviewChatPart>;
+      role: 'assistant';
+      status: 'cancelled' | 'done' | 'error' | 'streaming';
+    };
+
+/**
+ * A review's chat as it is saved to disk: what the window showed, and the agent
+ * session that holds the agent's own memory of it.
+ */
+export type StoredReviewChat = {
+  agentId: CodiffAgentBackend;
+  messages: ReadonlyArray<ReviewChatMessage>;
+  sessionId: string;
+};
+
+/** One message for the review's agent. The agent keeps the conversation, so only the new message is sent. */
+export type ReviewChatPromptRequest = {
+  /** Agent-facing text blocks: the review context first, then the reviewer's words. */
+  prompt: ReadonlyArray<{ text: string; type: 'text' }>;
+  reviewKey: string;
+  /** The repository the agent works in. */
+  root: string;
+  /** The saved session to continue, when the review has one. */
+  sessionId?: string;
+};
+
+export type ReviewChatPromptResult = {
+  agentId: CodiffAgentBackend;
+  sessionId: string;
+  /** Why the agent's turn ended, in the agent protocol's words: `end_turn`, `cancelled` and so on. */
+  stopReason: string;
+};
+
+/**
+ * What the agent reports while it works, passed on from the agent protocol
+ * unchanged. The window decides how each kind is shown.
+ */
+export type ReviewChatSessionUpdate = { [field: string]: unknown; sessionUpdate: string };
+
+export type ReviewChatEvent =
+  | { reviewKey: string; type: 'update'; update: ReviewChatSessionUpdate }
+  | {
+      options: ReadonlyArray<ReviewChatPermissionOption>;
+      reviewKey: string;
+      toolCall: { [field: string]: unknown; toolCallId: string };
+      type: 'permission';
     };
 
 export type GitIdentity = {

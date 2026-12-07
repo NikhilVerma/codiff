@@ -1,17 +1,29 @@
+import {
+  AssistantRuntimeProvider,
+  AuiIf,
+  ComposerPrimitive,
+  MessagePrimitive,
+  ThreadPrimitive,
+  useExternalStoreRuntime,
+  type ToolCallMessagePartProps,
+} from '@assistant-ui/react';
 import { XIcon as X } from '@phosphor-icons/react/X';
-import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import { getAgentLabel } from '../../lib/app-constants.ts';
+import { useMemo, type MouseEvent } from 'react';
 import {
   linkRepositoryFiles,
   readRepositoryFileLink,
   type RepositoryFileLink,
 } from '../../lib/review-chat-links.ts';
+import {
+  toThreadMessage,
+  type ReviewChatMessageDetails,
+  type ReviewChatToolDetails,
+} from '../../lib/review-chat-thread.ts';
 import type { ReviewChatAnchor } from '../../types.ts';
 import {
-  useReviewChatTurns,
+  useReviewChatMessages,
   type ReviewChatContext,
   type ReviewChatStore,
-  type ReviewChatTurn,
 } from '../hooks/useReviewChat.ts';
 import { ReadOnlyMarkdownView } from './ReadOnlyMarkdownView.tsx';
 
@@ -25,64 +37,75 @@ const getAnchorLabel = (anchor: ReviewChatAnchor) => {
     : `${fileName}:${anchor.lineNumber}`;
 };
 
-function ReviewChatTurnView({
-  changedPaths,
-  onOpenFile,
-  onRetry,
-  repositoryRoot,
-  turn,
-}: {
-  changedPaths: ReadonlySet<string>;
-  onOpenFile: (link: RepositoryFileLink) => void;
-  /** Left out while another reply is being written, because only one question runs at a time. */
-  onRetry?: (turn: ReviewChatTurn) => void;
-  repositoryRoot: string;
-  turn: ReviewChatTurn;
-}) {
-  const { anchor } = turn;
-  const agentLabel = getAgentLabel(turn.agentId);
+/** The agent names files by their full path on disk. The review knows them relative to the repository. */
+const toRepositoryPath = (path: string, repositoryRoot: string) =>
+  path.startsWith(`${repositoryRoot}/`) ? path.slice(repositoryRoot.length + 1) : path;
 
+/** What the agent calls a finished tool call, in the reviewer's words. */
+const TOOL_STATUS_LABELS = {
+  completed: 'Done',
+  failed: 'Failed',
+  in_progress: 'Running',
+  pending: 'Waiting',
+} as const;
+
+function ReviewChatToolCall({
+  onOpenFile,
+  repositoryRoot,
+  tool,
+}: {
+  onOpenFile: (link: RepositoryFileLink) => void;
+  repositoryRoot: string;
+  tool: ToolCallMessagePartProps;
+}) {
+  // The details were put in the arguments by `toThreadMessage`.
+  const { locations, status, title }: ReviewChatToolDetails = tool.args;
+  const { approval } = tool;
   return (
-    <article className="review-chat-turn">
-      <div className="review-chat-question">
-        {anchor ? (
-          <button
-            className="review-chat-anchor"
-            onClick={() =>
-              onOpenFile({
-                ...(anchor.lineNumber == null ? {} : { lineNumber: anchor.lineNumber }),
-                path: anchor.filePath,
-              })
-            }
-            title={anchor.filePath}
-            type="button"
-          >
-            {getAnchorLabel(anchor)}
-          </button>
-        ) : null}
-        <p>{turn.question}</p>
+    <div className={`review-chat-tool is-${status}`}>
+      <div className="review-chat-tool-title">
+        <span>{title.replaceAll(`${repositoryRoot}/`, '')}</span>
+        <span className="review-chat-tool-status">{TOOL_STATUS_LABELS[status]}</span>
       </div>
-      {turn.status === 'error' ? (
-        <div className="review-chat-reply error" role="alert">
-          {turn.error}
-          {onRetry ? (
-            <button className="review-chat-retry" onClick={() => onRetry(turn)} type="button">
-              Try again
-            </button>
-          ) : null}
+      {locations.length > 0 ? (
+        <div className="review-chat-tool-locations">
+          {locations.map(({ line, path }) => {
+            const repositoryPath = toRepositoryPath(path, repositoryRoot);
+            return (
+              <button
+                className="review-chat-anchor"
+                key={`${path}:${line ?? ''}`}
+                onClick={() =>
+                  onOpenFile({
+                    ...(line == null ? {} : { lineNumber: line }),
+                    path: repositoryPath,
+                  })
+                }
+                title={repositoryPath}
+                type="button"
+              >
+                {repositoryPath.split('/').at(-1)}
+                {line == null ? '' : `:${line}`}
+              </button>
+            );
+          })}
         </div>
-      ) : turn.reply ? (
-        <ReadOnlyMarkdownView
-          ariaLabel={`${agentLabel} reply`}
-          className="review-comment-markdown-editor review-chat-reply"
-          contentClassName="review-comment-input read-only"
-          value={linkRepositoryFiles(turn.reply, repositoryRoot, changedPaths)}
-          variant="embedded"
-        />
-      ) : (
-        <div className="review-chat-reply is-waiting">Waiting for {agentLabel}…</div>
-      )}
-    </article>
+      ) : null}
+      {approval?.options ? (
+        <div className="review-chat-permission">
+          {approval.options.map((option) => (
+            <button
+              className="review-comment-action"
+              key={option.id}
+              onClick={() => void tool.respondToApproval({ optionId: option.id })}
+              type="button"
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -91,6 +114,11 @@ function ReviewChatTurnView({
  *
  * One pane holds every question asked in a review, whether it was typed here
  * or asked from a note on a line, so the agent's answers build on each other.
+ *
+ * The thread, its messages and the message box are a chat component library's
+ * unstyled parts. They bring the scrolling, the keyboard handling and the
+ * send and stop states. The review's chat store stays the owner of the
+ * messages, and the library reads them through `toThreadMessage`.
  */
 export function ReviewChatPane({
   agentLabel,
@@ -112,27 +140,27 @@ export function ReviewChatPane({
   store: ReviewChatStore;
   width: number;
 }) {
-  const turns = useReviewChatTurns(store, reviewKey);
-  const [draft, setDraft] = useState('');
+  const messages = useReviewChatMessages(store, reviewKey);
   const changedPaths = useMemo(
     () => new Set(context.state.files.map((file) => file.path)),
     [context.state.files],
   );
-  const canSend = !isReplying && draft.trim().length > 0;
+  const repositoryRoot = context.state.root;
 
-  const send = () => {
-    // A question that wasn't sent stays in the box.
-    if (store.ask(context, draft)) {
-      setDraft('');
-    }
-  };
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      send();
-    }
-  };
+  const runtime = useExternalStoreRuntime({
+    convertMessage: toThreadMessage,
+    isRunning: isReplying,
+    messages,
+    onCancel: async () => store.cancel(reviewKey),
+    onNew: async (message) => {
+      const [part] = message.content;
+      if (part?.type === 'text') {
+        store.send(context, part.text);
+      }
+    },
+    onRespondToToolApproval: ({ approvalId, optionId }) =>
+      store.answerPermission(reviewKey, approvalId, optionId ?? null),
+  });
 
   // A reply's links are drawn by the Markdown view, which knows nothing about
   // the repository, so the pane handles a click on any of them here.
@@ -153,67 +181,122 @@ export function ReviewChatPane({
   };
 
   return (
-    <aside aria-label={`Chat with ${agentLabel}`} className="review-chat-pane" style={{ width }}>
-      <header className="review-chat-header">
-        <strong>Ask {agentLabel}</strong>
-        <button
-          aria-label="Close chat"
-          className="review-top-bar-icon-button"
-          onClick={onClose}
-          title="Close chat"
-          type="button"
-        >
-          <X aria-hidden size={14} weight="bold" />
-        </button>
-      </header>
-      {/* The scroller lays out bottom-up, so it stays on the newest turn while a reply grows. */}
-      <div className="review-chat-scroller">
-        {turns.length === 0 ? (
-          <p className="review-chat-empty">
-            Ask about this change. {agentLabel} sees the diff, the walkthrough and your earlier
-            questions.
-          </p>
-        ) : (
-          <div className="review-chat-turns" onClick={openLink}>
-            {turns.map((turn) => (
-              <ReviewChatTurnView
-                changedPaths={changedPaths}
-                key={turn.id}
-                onOpenFile={onOpenFile}
-                onRetry={isReplying ? undefined : (failedTurn) => store.retry(context, failedTurn)}
-                repositoryRoot={context.state.root}
-                turn={turn}
-              />
-            ))}
-          </div>
-        )}
-      </div>
-      <form
-        className="review-chat-composer"
-        onSubmit={(event) => {
-          event.preventDefault();
-          send();
-        }}
-      >
-        <textarea
-          aria-label={`Ask ${agentLabel}`}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="Ask about this change"
-          rows={1}
-          value={draft}
-        />
-        <div className="review-chat-composer-actions">
+    <AssistantRuntimeProvider runtime={runtime}>
+      <aside aria-label={`Chat with ${agentLabel}`} className="review-chat-pane" style={{ width }}>
+        <header className="review-chat-header">
+          <strong>Ask {agentLabel}</strong>
           <button
-            className="review-comment-action"
-            disabled={!canSend}
-            title={isReplying ? `${agentLabel} is replying` : undefined}
-            type="submit"
+            aria-label="Close chat"
+            className="review-top-bar-icon-button"
+            onClick={onClose}
+            title="Close chat"
+            type="button"
           >
-            Ask
+            <X aria-hidden size={14} weight="bold" />
           </button>
-        </div>
-      </form>
-    </aside>
+        </header>
+        <ThreadPrimitive.Viewport className="review-chat-scroller">
+          <AuiIf condition={(state) => state.thread.isEmpty}>
+            <p className="review-chat-empty">
+              Ask about this change, or ask for a fix. {agentLabel} can read the repository, run
+              commands and edit files.
+            </p>
+          </AuiIf>
+          <div className="review-chat-turns" onClick={openLink}>
+            <ThreadPrimitive.Messages>
+              {({ message }) => {
+                if (message.role === 'user') {
+                  const { anchor } = message.metadata.custom as ReviewChatMessageDetails;
+                  return (
+                    <MessagePrimitive.Root className="review-chat-question">
+                      {anchor ? (
+                        <button
+                          className="review-chat-anchor"
+                          onClick={() =>
+                            onOpenFile({
+                              ...(anchor.lineNumber == null
+                                ? {}
+                                : { lineNumber: anchor.lineNumber }),
+                              path: anchor.filePath,
+                            })
+                          }
+                          title={anchor.filePath}
+                          type="button"
+                        >
+                          {getAnchorLabel(anchor)}
+                        </button>
+                      ) : null}
+                      <MessagePrimitive.Parts>
+                        {({ part }) => (part.type === 'text' ? <p>{part.text}</p> : null)}
+                      </MessagePrimitive.Parts>
+                    </MessagePrimitive.Root>
+                  );
+                }
+
+                const { status } = message;
+                return (
+                  <MessagePrimitive.Root className="review-chat-turn">
+                    <MessagePrimitive.Parts>
+                      {({ part }) =>
+                        part.type === 'tool-call' ? (
+                          <ReviewChatToolCall
+                            onOpenFile={onOpenFile}
+                            repositoryRoot={repositoryRoot}
+                            tool={part}
+                          />
+                        ) : part.type === 'reasoning' ? (
+                          <details className="review-chat-thought">
+                            <summary>Thinking</summary>
+                            <p>{part.text}</p>
+                          </details>
+                        ) : part.type === 'text' ? (
+                          <ReadOnlyMarkdownView
+                            ariaLabel={`${agentLabel} reply`}
+                            className="review-comment-markdown-editor review-chat-reply"
+                            contentClassName="review-comment-input read-only"
+                            value={linkRepositoryFiles(part.text, repositoryRoot, changedPaths)}
+                            variant="embedded"
+                          />
+                        ) : null
+                      }
+                    </MessagePrimitive.Parts>
+                    {status?.type === 'running' && message.content.length === 0 ? (
+                      <div className="review-chat-reply is-waiting">Waiting for {agentLabel}…</div>
+                    ) : null}
+                    {status?.type === 'incomplete' && status.reason === 'cancelled' ? (
+                      <div className="review-chat-reply is-waiting">Stopped.</div>
+                    ) : null}
+                    {status?.type === 'incomplete' && status.reason === 'error' ? (
+                      <div className="review-chat-reply error" role="alert">
+                        {String(status.error)}
+                      </div>
+                    ) : null}
+                  </MessagePrimitive.Root>
+                );
+              }}
+            </ThreadPrimitive.Messages>
+          </div>
+        </ThreadPrimitive.Viewport>
+        <ComposerPrimitive.Root className="review-chat-composer">
+          <ComposerPrimitive.Input
+            aria-label={`Ask ${agentLabel}`}
+            placeholder="Ask about this change"
+            rows={1}
+          />
+          <div className="review-chat-composer-actions">
+            <AuiIf condition={(state) => state.thread.isRunning}>
+              <ComposerPrimitive.Cancel className="review-comment-action">
+                Stop
+              </ComposerPrimitive.Cancel>
+            </AuiIf>
+            <AuiIf condition={(state) => !state.thread.isRunning}>
+              <ComposerPrimitive.Send className="review-comment-action">
+                Send
+              </ComposerPrimitive.Send>
+            </AuiIf>
+          </div>
+        </ComposerPrimitive.Root>
+      </aside>
+    </AssistantRuntimeProvider>
   );
 }

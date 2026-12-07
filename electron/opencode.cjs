@@ -14,8 +14,6 @@ const {
 } = require('./agent-shared.cjs');
 
 const OPENCODE_TIMEOUT_MS = 300_000;
-/** The tools a run gets when it may look around the repository. None of them can change a file. */
-const REPOSITORY_READ_PERMISSIONS = ['read', 'grep', 'glob', 'list'];
 const DEFAULT_OPENCODE_MODEL = 'opencode-default';
 const FALLBACK_OPENCODE_MODEL = DEFAULT_OPENCODE_MODEL;
 const OPENCODE_COMMAND_MODEL_PLACEHOLDER = '{{CODIFF_OPENCODE_MODEL}}';
@@ -203,19 +201,12 @@ const readOpenCodeServerText = (output) => {
 };
 
 /**
- * @typedef {{
- *   onPartialText?: (delta: string) => void;
- *   onProgress?: (phase: import('../core/types.ts').WalkthroughProgressPhase) => void;
- * }} OpenCodeStreamCallbacks
- */
-
-/**
  * @param {unknown} input
  * @param {string} sessionId
- * @param {OpenCodeStreamCallbacks} callbacks
+ * @param {(phase: import('../core/types.ts').WalkthroughProgressPhase) => void} onProgress
  * @param {{assistantMessageIds: Set<string>; textParts: Map<string, string>}} state
  */
-const handleOpenCodeProgressEvent = (input, sessionId, { onPartialText, onProgress }, state) => {
+const handleOpenCodeProgressEvent = (input, sessionId, onProgress, state) => {
   const event = /** @type {any} */ (input)?.payload || input;
   const properties = event?.properties;
   if (
@@ -245,7 +236,7 @@ const handleOpenCodeProgressEvent = (input, sessionId, { onPartialText, onProgre
     (event.type === 'message.part.updated' &&
       ['reasoning', 'step-start'].includes(properties.part?.type))
   ) {
-    onProgress?.('agent-generation');
+    onProgress('agent-generation');
     return;
   }
 
@@ -254,7 +245,7 @@ const handleOpenCodeProgressEvent = (input, sessionId, { onPartialText, onProgre
     event.type === 'session.next.text.delta' ||
     (event.type === 'message.part.updated' && properties.part?.type === 'text')
   ) {
-    onProgress?.('response-received');
+    onProgress('response-received');
   }
 
   if (
@@ -264,18 +255,17 @@ const handleOpenCodeProgressEvent = (input, sessionId, { onPartialText, onProgre
   ) {
     const partId = String(properties.partID || state.textParts.size);
     state.textParts.set(partId, `${state.textParts.get(partId) || ''}${properties.delta}`);
-    onProgress?.('response-received');
-    onPartialText?.(properties.delta);
+    onProgress('response-received');
   }
 };
 
 /**
  * @param {Response} response
  * @param {string} sessionId
- * @param {OpenCodeStreamCallbacks} callbacks
+ * @param {(phase: import('../core/types.ts').WalkthroughProgressPhase) => void} onProgress
  * @param {{assistantMessageIds: Set<string>; textParts: Map<string, string>}} state
  */
-const consumeOpenCodeEventStream = async (response, sessionId, callbacks, state) => {
+const consumeOpenCodeEventStream = async (response, sessionId, onProgress, state) => {
   if (!response.body) {
     throw createOpenCodeStreamingUnavailableError(
       new Error('OpenCode did not provide an event stream.'),
@@ -305,7 +295,7 @@ const consumeOpenCodeEventStream = async (response, sessionId, callbacks, state)
           continue;
         }
         try {
-          handleOpenCodeProgressEvent(JSON.parse(data), sessionId, callbacks, state);
+          handleOpenCodeProgressEvent(JSON.parse(data), sessionId, onProgress, state);
         } catch {
           // Ignore malformed diagnostics without exposing them to the renderer.
         }
@@ -337,7 +327,6 @@ const getOpenCodeServerModel = (model) => {
  *   onModelFallback?: (fallbackModel: string, originalModel: string) => Promise<void> | void;
  *   onPartialText?: (delta: string) => void;
  *   onProgress?: (phase: import('../core/types.ts').WalkthroughProgressPhase) => void;
- *   readRepository?: boolean;
  *   timeoutMs?: number;
  * }} [options]
  */
@@ -546,17 +535,7 @@ const runOpenCode = async (
       const sessionResponse = await request('/session', {
         body: JSON.stringify({
           agent: 'build',
-          // Later rules win, so the read tools are allowed on top of denying everything.
-          permission: [
-            { action: 'deny', pattern: '*', permission: '*' },
-            ...(options.readRepository
-              ? REPOSITORY_READ_PERMISSIONS.map((permission) => ({
-                  action: 'allow',
-                  pattern: '*',
-                  permission,
-                }))
-              : []),
-          ],
+          permission: [{ action: 'deny', pattern: '*', permission: '*' }],
           title: 'Codiff walkthrough',
         }),
         headers: { 'content-type': 'application/json' },
@@ -595,7 +574,7 @@ const runOpenCode = async (
       const eventStream = consumeOpenCodeEventStream(
         eventResponse,
         sessionId,
-        options,
+        options.onProgress,
         progressState,
       ).catch(() => {});
 
@@ -647,8 +626,7 @@ const runOpenCode = async (
 
   /** @param {string} openCodeModel */
   const invokeOpenCode = async (openCodeModel) => {
-    // Only the event server reports progress and text as they happen.
-    if (!options.onProgress && !options.onPartialText) {
+    if (!options.onProgress) {
       return invokeOpenCodeCli(openCodeModel);
     }
     try {
