@@ -19,6 +19,7 @@ const {
 } = require('./common.cjs');
 const { readGitFiles } = require('./git-files.cjs');
 const { parseReviewUrl } = require('../review-source.cjs');
+const { getPullRequestAttachmentUrl } = require('../pull-request-attachments.cjs');
 
 /**
  * @typedef {import('../../core/types.ts').ChangedFile} ChangedFile
@@ -927,6 +928,18 @@ const createPullRequestSection = (pullRequest, file, patch, oldFile, newFile) =>
   };
 };
 
+/**
+ * `readPullRequestAttachmentUrls` asks GitHub for the description again, to
+ * get signed attachment links that are still valid.
+ *
+ * @param {string} repoRoot
+ * @param {string} pullRequestUrl
+ */
+const readPullRequestAttachmentUrls = async (repoRoot, pullRequestUrl) =>
+  readSignedAssetUrls(
+    (await readPullRequestMetadata(repoRoot, parseGitHubPullRequestUrl(pullRequestUrl))).body_html,
+  );
+
 /** @param {string} launchPath @param {Extract<ReviewSource, {type: 'pull-request'}>} source @returns {Promise<RepositoryState>} */
 const readPullRequestState = async (launchPath, source) => {
   const repoRoot = (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
@@ -1007,7 +1020,13 @@ const readPullRequestState = async (launchPath, source) => {
     })
     .sort((left, right) => left.path.localeCompare(right.path));
 
-  const descriptionAssetUrls = readSignedAssetUrls(metadata.body_html);
+  // The window gets links that don't expire. The app turns each into a signed link when it's loaded.
+  const descriptionAssetUrls = Object.fromEntries(
+    Object.entries(readSignedAssetUrls(metadata.body_html)).map(([id, signedUrl]) => [
+      id,
+      getPullRequestAttachmentUrl({ id, pullRequestUrl: source.url, root: repoRoot, signedUrl }),
+    ]),
+  );
   return {
     ...(Object.keys(descriptionAssetUrls).length > 0 ? { descriptionAssetUrls } : {}),
     files,
@@ -1248,6 +1267,7 @@ module.exports = {
   normalizeGitHubReviewComment,
   normalizePullRequestComment,
   parseGitHubPullRequestUrl,
+  readPullRequestAttachmentUrls,
   readPullRequestImageContent,
   readPullRequestState,
   readPullRequestViewedFiles,

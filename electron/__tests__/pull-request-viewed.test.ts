@@ -152,10 +152,14 @@ test('keeps signed PR attachment URLs separate from the serializable review sour
   });
 
   const state = await readPullRequestState(directory.path, source);
-  expect(state.descriptionAssetUrls).toEqual({
-    [imageId]: image.replace('&amp;', '&'),
-    [videoId]: video,
-  });
+  // The window gets the app's own links, which keep the extension and hold no signature.
+  expect(state.descriptionAssetUrls?.[imageId]).toMatch(
+    new RegExp(`^codiff-attachment://pull-request/${imageId}\\.png\\?root=`),
+  );
+  expect(state.descriptionAssetUrls?.[videoId]).toMatch(
+    new RegExp(`^codiff-attachment://pull-request/${videoId}\\.webm\\?root=`),
+  );
+  expect(JSON.stringify(state.descriptionAssetUrls)).not.toContain('jwt=');
   expect(state.source).toMatchObject({ description });
   expect(JSON.stringify(state.source)).not.toContain('jwt=');
 });

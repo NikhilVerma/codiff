@@ -12,6 +12,8 @@ const {
   ipcMain,
   Menu,
   nativeTheme,
+  net,
+  protocol,
   screen,
   shell,
   webContents,
@@ -99,6 +101,11 @@ const {
   getLaunchPath,
 } = require('./main/command-line.cjs');
 const { getCodeStamp, getLaunchEnvironment } = require('./main/source-checkout.cjs');
+const {
+  ATTACHMENT_SCHEME,
+  createPullRequestAttachmentHandler,
+} = require('./pull-request-attachments.cjs');
+const { readPullRequestAttachmentUrls } = require('./git-state/pull-request.cjs');
 const { createSkillInstaller } = require('./main/agent-skill.cjs');
 const { createEditorOpener } = require('./main/editor.cjs');
 const { createDefinitionSearchCoordinator } = require('./definition-search.cjs');
@@ -1654,6 +1661,14 @@ const checkForUpdatesFromMenu = async () => {
   }
 };
 
+// A scheme has to be declared before the app is ready. `stream` lets a video load it in parts.
+protocol.registerSchemesAsPrivileged([
+  {
+    privileges: { secure: true, standard: true, stream: true, supportFetchAPI: true },
+    scheme: ATTACHMENT_SCHEME,
+  },
+]);
+
 // Only a copy run from the source checkout can be older than the code on disk.
 const sourceCheckout = app.isPackaged
   ? undefined
@@ -1673,6 +1688,13 @@ if (!initialLaunchOptions || !lock) {
   app.setName('Codiff');
 
   const startup = app.whenReady().then(() => {
+    protocol.handle(
+      ATTACHMENT_SCHEME,
+      createPullRequestAttachmentHandler({
+        fetch: (url, init) => net.fetch(url, init),
+        readSignedUrls: readPullRequestAttachmentUrls,
+      }),
+    );
     migrateFromPreferences(app.getPath('userData'), normalizeOpenAIModel);
     config = readConfig();
     codeThemes = readCodeThemes(config.settings.codeTheme);
