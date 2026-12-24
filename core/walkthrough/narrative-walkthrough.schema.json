@@ -48,6 +48,14 @@
                 "commitNote": {
                   "type": "string"
                 },
+                "fileIds": {
+                  "description": "Repository-relative paths of files whose changes all belong here. Hunks another item names in hunkIds stay with that item.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
                 "hunkIds": {
                   "items": {
                     "type": "string"
@@ -90,10 +98,10 @@
                   "type": "string"
                 }
               },
-              "required": ["id", "hunkIds", "importance", "prose"],
+              "required": ["id", "importance", "prose"],
               "type": "object"
             },
-            "maxItems": 14,
+            "maxItems": 100,
             "type": "array"
           },
           "title": {
@@ -104,7 +112,7 @@
         "required": ["id", "title", "icon", "blurb", "stops"],
         "type": "object"
       },
-      "maxItems": 6,
+      "maxItems": 20,
       "type": "array"
     },
     "focus": {
@@ -134,6 +142,14 @@
           },
           "commitNote": {
             "type": "string"
+          },
+          "fileIds": {
+            "description": "Repository-relative paths of files whose changes all belong here. Hunks another item names in hunkIds stay with that item.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
           },
           "hunkIds": {
             "items": {
@@ -176,7 +192,7 @@
             "type": "string"
           }
         },
-        "required": ["id", "hunkIds", "reason"],
+        "required": ["id", "reason"],
         "type": "object"
       },
       "type": "array"

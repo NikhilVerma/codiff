@@ -58,8 +58,14 @@ const INCLUDED_WALKTHROUGH_HUNKS = 12;
 const TIMEOUT_MS_PER_EXTRA_FILE = 1_000;
 const TIMEOUT_MS_PER_EXTRA_HUNK = 2_000;
 const LARGE_WALKTHROUGH_HUNK_THRESHOLD = 100;
-/** A design choice. Above this many files, the agent reads more code and can write more stops. */
+/** A design choice. Above this many files, the agent reads more code and can write more chapters. */
 const HUGE_WALKTHROUGH_FILE_THRESHOLD = 100;
+/** A design choice: roughly how many files a reviewer can hold in mind as one idea. */
+const FILES_PER_WALKTHROUGH_STOP = 12;
+/** A design choice: the most stops the prompt asks for, however large the change. */
+const MAX_TARGET_STOPS = 60;
+/** A design choice: the most chapters the prompt asks for, so the order stays readable. */
+const MAX_TARGET_CHAPTERS = 12;
 const WALKTHROUGH_CACHE_KEY_VERSION = 1;
 
 /** @param {unknown} value @param {string} [fallback] */
@@ -143,29 +149,37 @@ const defaultSideForStatus = (status) => {
 
 /**
  * @param {ReadonlyArray<ChangedFile>} files
- * @param {ReadonlyMap<string, string>} [hunkIdByAlias]
+ * @param {ReadonlyMap<string, string>} [idByAlias] The digest's short names, each for a hunk id or a file path.
  */
-const indexFiles = (files, hunkIdByAlias = new Map()) => {
+const indexFiles = (files, idByAlias = new Map()) => {
   const hunkById = new Map();
+  const hunksByFileId = new Map();
   const generatedHunkIds = new Set();
   for (const file of files) {
+    const fileHunks = [];
+    hunksByFileId.set(file.path, fileHunks);
     for (const section of file.sections || []) {
       for (const hunk of getSectionWalkthroughHunks(file, section)) {
         hunkById.set(hunk.id, hunk);
+        fileHunks.push(hunk);
         if (isGeneratedWalkthroughFile(file)) {
           generatedHunkIds.add(hunk.id);
         }
       }
     }
   }
-  for (const [alias, hunkId] of hunkIdByAlias) {
-    const hunk = hunkById.get(hunkId);
+  for (const [alias, id] of idByAlias) {
+    const hunk = hunkById.get(id);
     if (hunk) {
       hunkById.set(alias, hunk);
     }
+    const fileHunks = hunksByFileId.get(id);
+    if (fileHunks) {
+      hunksByFileId.set(alias, fileHunks);
+    }
   }
 
-  return { generatedHunkIds, hunkById };
+  return { generatedHunkIds, hunkById, hunksByFileId };
 };
 
 const resolveHunks = (hunkIds, index) => {
@@ -239,16 +253,54 @@ const normalizeHunkNote = (note, hunkIds, index) => {
   return { body, hunkId };
 };
 
-/** @param {any} item @param {string} fallbackId @param {ReturnType<typeof indexFiles>} index */
-const normalizeHunkGroup = (item, fallbackId, index) => {
+/** @param {any} input */
+const getAuthoredGroups = (input) => [
+  ...(Array.isArray(input?.chapters) ? input.chapters : []).flatMap((chapter) =>
+    Array.isArray(chapter?.stops) ? chapter.stops : [],
+  ),
+  ...(Array.isArray(input?.support) ? input.support : []),
+];
+
+/**
+ * A file's changes can be split: one stop names a few of its hunks, and another
+ * takes the rest of the file. The stop taking the rest may come first, so it
+ * has to know which hunks are spoken for. `getNamedHunkIds` collects them.
+ *
+ * @param {any} input
+ * @param {ReturnType<typeof indexFiles>} index
+ */
+const getNamedHunkIds = (input, index) =>
+  new Set(
+    getAuthoredGroups(input)
+      .flatMap((group) => normalizeStringArray(group?.hunkIds))
+      .flatMap((hunkId) => index.hunkById.get(hunkId)?.id ?? []),
+  );
+
+/**
+ * @param {any} item
+ * @param {string} fallbackId
+ * @param {ReturnType<typeof indexFiles>} index
+ * @param {{ covered: ReadonlySet<string>; named: ReadonlySet<string> }} hunkIdsInUse
+ */
+const normalizeHunkGroup = (item, fallbackId, index, { covered, named }) => {
   const id = oneLine(item?.id) || fallbackId;
   const hunkIds = normalizeStringArray(item?.hunkIds);
-  if (!id || hunkIds.length === 0 || hunkIds.length > MAX_HUNKS_PER_WALKTHROUGH_GROUP) {
+  if (!id || hunkIds.length > MAX_HUNKS_PER_WALKTHROUGH_GROUP) {
     return null;
   }
 
-  const selectedHunks = resolveHunks(hunkIds, index);
-  if (!selectedHunks || selectedHunks.length !== hunkIds.length) {
+  const namedHunks = resolveHunks(hunkIds, index);
+  if (!namedHunks || namedHunks.length !== hunkIds.length) {
+    return null;
+  }
+  const fileHunks = normalizeStringArray(item?.fileIds)
+    .flatMap((fileId) => index.hunksByFileId.get(fileId) ?? [])
+    .filter((hunk) => !named.has(hunk.id) && !covered.has(hunk.id));
+  // Each hunk shows once. A stop that names one an earlier stop has keeps its other hunks.
+  const selectedHunks = [
+    ...new Set([...namedHunks.filter((hunk) => !covered.has(hunk.id)), ...fileHunks]),
+  ];
+  if (selectedHunks.length === 0) {
     return null;
   }
 
@@ -298,9 +350,7 @@ const normalizeHunkGroup = (item, fallbackId, index) => {
   return normalized;
 };
 
-const hunkGroupKey = (group) => (group.hunkIds || []).join('\n');
-
-const normalizeChapters = (input, index, coveredHunkIds) => {
+const normalizeChapters = (input, index, coveredHunkIds, namedHunkIds) => {
   const chapters = [];
   const chapterIds = new Set();
   const itemIds = new Set();
@@ -317,20 +367,16 @@ const normalizeChapters = (input, index, coveredHunkIds) => {
     }
 
     const stops = [];
-    const seenStopHunkGroups = new Set();
     for (const stop of Array.isArray(chapter?.stops) ? chapter.stops : []) {
       if (stopCount >= MAX_WALKTHROUGH_STOPS) {
         break;
       }
 
-      const group = normalizeHunkGroup(stop, `${id}-stop-${stops.length + 1}`, index);
+      const group = normalizeHunkGroup(stop, `${id}-stop-${stops.length + 1}`, index, {
+        covered: coveredHunkIds,
+        named: namedHunkIds,
+      });
       if (!group || itemIds.has(group.id)) {
-        continue;
-      }
-
-      const key = hunkGroupKey(group);
-      const overlapsCoveredHunk = group.hunkIds.some((hunkId) => coveredHunkIds.has(hunkId));
-      if (seenStopHunkGroups.has(key) || overlapsCoveredHunk) {
         continue;
       }
 
@@ -343,7 +389,6 @@ const normalizeChapters = (input, index, coveredHunkIds) => {
       group.prose = prose;
       stops.push(group);
       itemIds.add(group.id);
-      seenStopHunkGroups.add(key);
       stopCount += 1;
       for (const hunkId of group.hunkIds) {
         coveredHunkIds.add(hunkId);
@@ -367,20 +412,14 @@ const normalizeChapters = (input, index, coveredHunkIds) => {
   return { chapters, itemIds, stopCount };
 };
 
-const normalizeAuthoredSupport = (input, index, coveredHunkIds, itemIds) => {
+const normalizeAuthoredSupport = (input, index, coveredHunkIds, namedHunkIds, itemIds) => {
   const support = [];
-  const seenSupportHunkGroups = new Set();
   for (const item of Array.isArray(input?.support) ? input.support : []) {
-    const group = normalizeHunkGroup(item, `support-${support.length + 1}`, index);
+    const group = normalizeHunkGroup(item, `support-${support.length + 1}`, index, {
+      covered: coveredHunkIds,
+      named: namedHunkIds,
+    });
     if (!group || itemIds.has(group.id)) {
-      continue;
-    }
-
-    const key = hunkGroupKey(group);
-    if (
-      seenSupportHunkGroups.has(key) ||
-      group.hunkIds.some((hunkId) => coveredHunkIds.has(hunkId))
-    ) {
       continue;
     }
 
@@ -393,7 +432,6 @@ const normalizeAuthoredSupport = (input, index, coveredHunkIds, itemIds) => {
     }
     support.push(group);
     itemIds.add(group.id);
-    seenSupportHunkGroups.add(key);
     for (const hunkId of group.hunkIds) {
       coveredHunkIds.add(hunkId);
     }
@@ -443,30 +481,39 @@ const addUnreferencedSupport = (support, index, coveredHunkIds, itemIds) => {
   }
 };
 
-const MAX_LISTED_HUNK_IDS = 20;
+const MAX_LISTED_IDS = 20;
 
-/** @param {ReadonlyArray<string>} hunkIds */
-const listHunkIds = (hunkIds) =>
-  hunkIds.length > MAX_LISTED_HUNK_IDS
-    ? `${hunkIds.slice(0, MAX_LISTED_HUNK_IDS).join(', ')}, and ${hunkIds.length - MAX_LISTED_HUNK_IDS} more`
-    : hunkIds.join(', ');
+/** @param {ReadonlyArray<string>} ids */
+const listIds = (ids) =>
+  ids.length > MAX_LISTED_IDS
+    ? `${ids.slice(0, MAX_LISTED_IDS).join(', ')}, and ${ids.length - MAX_LISTED_IDS} more`
+    : ids.join(', ');
 
 /**
- * Throws when an authored walkthrough references a hunk id outside the live
- * diff. Normalization would silently drop every stop with one, so this names
+ * Throws when an authored walkthrough references a hunk or file id outside
+ * the live diff. Normalization would silently drop every stop with one, so this names
  * the unresolved ids next to the diff's real ids for the author to fix.
  *
  * @param {any} input
  * @param {ReadonlyArray<ChangedFile>} files
  */
 const assertWalkthroughHunkIdsResolve = (input, files) => {
-  const { hunkById } = indexFiles(files);
-  const groups = [
-    ...(Array.isArray(input?.chapters) ? input.chapters : []).flatMap((chapter) =>
-      Array.isArray(chapter?.stops) ? chapter.stops : [],
+  const { hunkById, hunksByFileId } = indexFiles(files);
+  const groups = getAuthoredGroups(input);
+  const unresolvedFileIds = [
+    ...new Set(
+      groups
+        .flatMap((group) => normalizeStringArray(group?.fileIds))
+        .filter((fileId) => !hunksByFileId.has(fileId)),
     ),
-    ...(Array.isArray(input?.support) ? input.support : []),
   ];
+  if (unresolvedFileIds.length > 0) {
+    throw new Error(
+      `Unresolved file ids: ${listIds(unresolvedFileIds)}. This diff's files: ${listIds([
+        ...hunksByFileId.keys(),
+      ])}.`,
+    );
+  }
   const unresolvedHunkIds = [
     ...new Set(
       groups
@@ -477,16 +524,16 @@ const assertWalkthroughHunkIdsResolve = (input, files) => {
   if (unresolvedHunkIds.length > 0) {
     const validHunkIds = [...hunkById.keys()];
     throw new Error(
-      `Unresolved hunk ids: ${listHunkIds(unresolvedHunkIds)}. ${
+      `Unresolved hunk ids: ${listIds(unresolvedHunkIds)}. ${
         validHunkIds.length
-          ? `This diff's hunk ids: ${listHunkIds(validHunkIds)}.`
+          ? `This diff's hunk ids: ${listIds(validHunkIds)}.`
           : 'This diff has no hunks.'
       }`,
     );
   }
 };
 
-const normalizeNarrativeWalkthrough = (input, files, facts = {}, hunkIdByAlias = new Map()) => {
+const normalizeNarrativeWalkthrough = (input, files, facts = {}, idByAlias = new Map()) => {
   if (!input || typeof input !== 'object') {
     throw new Error('Narrative walkthrough is not an object.');
   }
@@ -496,14 +543,20 @@ const normalizeNarrativeWalkthrough = (input, files, facts = {}, hunkIdByAlias =
     );
   }
 
-  const index = indexFiles(files, hunkIdByAlias);
+  const index = indexFiles(files, idByAlias);
   const coveredHunkIds = new Set();
-  const { chapters, itemIds, stopCount } = normalizeChapters(input, index, coveredHunkIds);
+  const namedHunkIds = getNamedHunkIds(input, index);
+  const { chapters, itemIds, stopCount } = normalizeChapters(
+    input,
+    index,
+    coveredHunkIds,
+    namedHunkIds,
+  );
   if (chapters.length === 0 || stopCount === 0) {
     throw new Error('Narrative walkthrough has no chapters with resolvable stops.');
   }
 
-  const support = normalizeAuthoredSupport(input, index, coveredHunkIds, itemIds);
+  const support = normalizeAuthoredSupport(input, index, coveredHunkIds, namedHunkIds, itemIds);
   addUnreferencedSupport(support, index, coveredHunkIds, itemIds);
 
   const branch = typeof facts.branch === 'string' || facts.branch === null ? facts.branch : null;
@@ -644,16 +697,19 @@ const buildPromptSource = (source) => {
 /** @param {RepositoryState} state */
 const buildPromptInput = (state) => {
   const patchBudget = getPromptPatchBudgets(state.files.length);
-  const hunkIdByAlias = new Map();
+  const idByAlias = new Map();
   let nextHunkAlias = 1;
   let remainingPatchBudget = patchBudget.total;
   let remainingSections = state.files.reduce((total, file) => total + file.sections.length, 0);
 
   const input = {
     branch: state.branch,
-    files: state.files.map((file) => {
+    files: state.files.map((file, fileIndex) => {
       const generated = isGeneratedWalkthroughFile(file);
+      const fileAlias = `f${fileIndex + 1}`;
+      idByAlias.set(fileAlias, file.path);
       return {
+        id: fileAlias,
         ...(generated
           ? {
               generated: true,
@@ -675,7 +731,7 @@ const buildPromptInput = (state) => {
           const hunks = sectionHunks.map((hunk, index) => {
             const alias = `h${nextHunkAlias}`;
             nextHunkAlias += 1;
-            hunkIdByAlias.set(alias, hunk.id);
+            idByAlias.set(alias, hunk.id);
             const fairPatchBudget = Math.floor(
               remainingSectionPatchBudget / (sectionHunks.length - index),
             );
@@ -704,7 +760,7 @@ const buildPromptInput = (state) => {
     source: buildPromptSource(state.source),
   };
 
-  return { hunkIdByAlias, input };
+  return { idByAlias, input };
 };
 
 const buildWalkthroughContextInput = (context, agentLabel) => {
@@ -841,11 +897,10 @@ const buildWalkthroughSizingGuidance = (state) => {
         ? 'Use at most 3 main-path stops'
         : fileCount <= 8 && hunkCount <= 32
           ? 'Use at most 5 main-path stops'
-          : fileCount <= 16
-            ? 'Aim for 5-9 main-path stops'
-            : fileCount <= HUGE_WALKTHROUGH_FILE_THRESHOLD
-              ? 'Aim for 6-9 main-path stops'
-              : `Aim for 10-${MAX_WALKTHROUGH_STOPS} main-path stops`;
+          : `Aim for at most ${Math.min(
+              MAX_TARGET_STOPS,
+              Math.max(9, Math.ceil(fileCount / FILES_PER_WALKTHROUGH_STOP)),
+            )} main-path stops`;
   const chapterInstruction =
     fileCount <= 2
       ? 'Use 1 story chapter'
@@ -853,17 +908,31 @@ const buildWalkthroughSizingGuidance = (state) => {
         ? 'Use at most 2 story chapters'
         : fileCount <= 8 && hunkCount <= 32
           ? 'Use at most 3 story chapters'
-          : `Use 2-${MAX_WALKTHROUGH_CHAPTERS} story chapters`;
+          : fileCount <= HUGE_WALKTHROUGH_FILE_THRESHOLD
+            ? 'Use 2-6 story chapters'
+            : `Use 6-${MAX_TARGET_CHAPTERS} story chapters`;
   return `Coverage contract:
-- The digest has ${fileCount} files and ${hunkCount} reviewable hunks. Put the highest-leverage review path in chapters[]; Codiff preserves everything else as support.
-- Digest hunk ids are compact request-local aliases like h1 and h2. Return those aliases exactly; Codiff maps them back to stable live-diff ids.
+- The digest has ${fileCount} files and ${hunkCount} reviewable hunks. The walkthrough covers all of them: every file that is not generated belongs to exactly one stop, or to support[] when it needs no review thought.
+- Digest file ids (f1, f2, ...) and hunk ids (h1, h2, ...) are compact request-local aliases. Return them exactly; Codiff maps them back to the live diff.
+- fileIds places a whole file in a stop. hunkIds places single hunks, and Codiff shows them first, in the order given. A file in fileIds keeps every hunk that no other stop names in hunkIds.
+- Use fileIds by default. Use hunkIds only to lead a stop with its key hunks, or when one file's hunks implement different ideas; then still list the file in fileIds of the stop that should hold its remaining hunks.
 - Every patch hunk contains its own bounded patch excerpt. Use that excerpt to associate each alias with its exact change; an excerpt ending in … is truncated.
 - Define chapters[] in display order. Inside each chapter, define stops[] in display order.
 - Use stable item ids like s1, s2, ... for main stops. Do not invent hunk ids.
-- Default to one review idea per stop. Include multiple hunkIds when the hunks implement the same idea, especially in small diffs.
+- Default to one review idea per stop.
+- Before returning, go through the digest's files in order and check that each non-generated file id appears once in a stop's fileIds or in support[].
+
+Review order contract:
+- Chapters are read top to bottom, so their order is the review plan. Put first what other chapters depend on, then the chapters built on it. Put removals of old code, config and tooling last.
+- A chapter follows one feature the whole way: its data model and schemas, then its logic, then its API, tools and UI. Do not collect schemas, UI or tests from several features into a chapter or stop by layer. Only contracts that several chapters rely on belong in a shared first chapter.
+- When no dependency decides the order, put the chapter where a mistake costs most first: data loss, permissions, privacy, money, public contracts.
+- Name chapters after what the change does for the product or system, not after folders or layers.
+- Inside a chapter, put the stops that explain the feature first and "context" stops last.
+- importance tells the reviewer where to spend time, so it must separate stops. "critical": a mistake loses or corrupts data, leaks access, or breaks a contract others already use; at most a quarter of all stops. "normal": behavior to read properly. "context": supporting code to skim; its prose is one sentence on what to check.
+- Tests, fixtures, stories, styles and exports go in the stop whose behavior they cover, never in a separate chapter unless the change is mainly about them.
 
 Grouping contract:
-- ${stopInstruction}; this is a ceiling, not a target. Use fewer whenever they still preserve distinct state transitions, submission paths, or runtime contracts. Never exceed ${MAX_WALKTHROUGH_STOPS}.
+- ${stopInstruction}; this is a ceiling, not a target, but placing every file matters more than staying under it. Use fewer whenever they still preserve distinct state transitions, submission paths, or runtime contracts.
 - ${chapterInstruction}. A chapter is a conceptual group, not a file. For one- or two-file diffs, prefer one chapter unless there are clearly separate review phases.
 - Chapter titles render in a compact top bar: keep each title to 1-2 short words and at most 16 characters, e.g. "UI", "CLI", "Tests", "Docs", "Runtime", "Cleanup".
 - Every stop must have a concise semantic title that names the review idea in roughly 2-6 words, e.g. "Prevent duplicate payments" or "Preserve offline drafts". Never use a filename or path as a stop title.
@@ -875,7 +944,7 @@ Grouping contract:
 - Do not group a whole large file into one stop when its hunks implement distinct workflows, state transitions, or submission paths.
 - Put hunkIds in the exact display order you want Codiff to render. Out-of-line and cross-file order is allowed when it improves reviewer comprehension.
 - Do not provide added/deleted counts, status, oldPath, section ids, display labels, path, repo, source, generatedAt, agent, or meta; Codiff computes those.
-- Leave secondary, mechanical, docs-only, generated, styling, fixture, and repeated-pattern hunks out of chapters[]. Codiff automatically places every unreferenced hunk in support.
+- support[] is only for files that cannot change behavior or that repeat one mechanical edit: import-path updates, dependency lists, formatting, build settings, standalone docs. Schemas, permissions, environment variables, deployment, and instructions a model reads all change behavior, so they go in a stop. Group support by a specific reason of 2-6 words, e.g. "Renamed import paths". Leave support[] empty when nothing qualifies. Codiff adds generated files itself.
 - For working-tree sources, include commit.title and commit.body by default unless there are no commit-worthy files. Put the subject line in commit.title, not as the first line of commit.body.
 `;
 };
@@ -887,9 +956,9 @@ const buildNarrativeWalkthroughRequest = (
   customPrompt,
   previousWalkthrough,
 ) => {
-  const { hunkIdByAlias, input } = buildPromptInput(state);
+  const { idByAlias, input } = buildPromptInput(state);
   return {
-    hunkIdByAlias,
+    idByAlias,
     prompt: `You are authoring Codiff's narrative walkthrough JSON.
 
 Return JSON only. Do not inspect the repository or run shell commands; use only the optional conversation context and repository digest below.
@@ -986,7 +1055,7 @@ const readNarrativeWalkthrough = async (
   try {
     const timeoutMs = getNarrativeWalkthroughTimeoutMs(state, agent.defaultTimeoutMs);
     const { fileCount, hunkCount } = getWalkthroughSize(state);
-    const { hunkIdByAlias, prompt } = buildNarrativeWalkthroughRequest(
+    const { idByAlias, prompt } = buildNarrativeWalkthroughRequest(
       state,
       context,
       agent.label,
@@ -1017,7 +1086,7 @@ const readNarrativeWalkthrough = async (
         root: state.root,
         source: state.source,
       },
-      hunkIdByAlias,
+      idByAlias,
     );
     if (context && !walkthrough.context) {
       walkthrough.context = context;

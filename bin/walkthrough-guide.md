@@ -17,20 +17,27 @@ choose.
 
 - **`version` / `kind` / `title` / `focus`** — use `version: 4`, `kind: "narrative"`,
   a short walkthrough title, and a one- or two-sentence string describing the review focus.
-- **`chapters[]`** — 1-6 compact sections in display order. A chapter is a conceptual group,
-  not a file. Every chapter requires a unique string `id`, plus `title`, `icon`, `blurb`, and
-  `stops`. For one- or two-file diffs, prefer one chapter unless there are clearly separate review
-  phases. Keep `title` to 1-2 short words and at most 16 characters, e.g. `"UI"`, `"CLI"`,
-  `"Tests"`, `"Docs"`, `"Runtime"`, `"Cleanup"`.
+- **`chapters[]`** — compact sections in the order they should be reviewed: usually 1-6, and up to
+  12 for changes over 100 files. A chapter is a conceptual group, not a file. Every chapter requires
+  a unique string `id`, plus `title`, `icon`, `blurb`, and `stops`. For one- or two-file diffs,
+  prefer one chapter unless there are clearly separate review phases. Keep `title` to 1-2 short
+  words and at most 16 characters, e.g. `"UI"`, `"CLI"`, `"Tests"`, `"Docs"`, `"Runtime"`,
+  `"Cleanup"`.
 - **`chapters[].stops[]`** — the main review path. Use at most 2 stops for tiny changes,
   usually at most 3 for focused small changes, and at most 5 for compact multi-part changes.
-  Treat these as ceilings, not targets, and use fewer whenever possible. Broader changes can use
-  5-9 stops, and changes over 100 files 10-14, but never exceed 14. A stop should represent one review idea and can include up to 14 ordered `hunkIds`.
+  Broader changes can use up to 9, and changes over 100 files about one per 12 files, up to 60.
+  Treat these as ceilings, not targets. A stop should represent one review idea.
   Give every stop a concise semantic `title` in roughly 2-6 words, such as
   `"Prevent duplicate payments"` or `"Preserve offline drafts"`. Never use a filename or path
   as the stop title.
+- **`importance`** — `critical` when a mistake loses or corrupts data, leaks access, or breaks a
+  contract others use (at most a quarter of stops); `normal` for behavior to read properly;
+  `context` for supporting code to skim.
+- **`fileIds[]`** — repository-relative paths of files whose changes all belong to the stop. Hunks
+  that another item names in `hunkIds` stay with that item. Every stop needs `fileIds`, `hunkIds`,
+  or both; `hunkIds` render first.
 - **`hunkIds[]`** — deterministic hunk ids from the live diff (see "hunkId format"), in the exact order
-  Codiff should render them. Default to one review idea per stop, not one hunk per stop. Use
+  Codiff should render them, up to 14 per stop. Default to one review idea per stop, not one hunk per stop. Use
   multiple ids when those hunks implement the same idea, invariant, behavior, or repeated pattern;
   cross-file and out-of-line order is allowed when it improves the review path. For 1-4 total
   hunks, usually write 1-2 stops. Some ids are synthetic hunks for binary, deferred,
@@ -38,13 +45,14 @@ choose.
   that review unit matters.
 - **`notes[]`** — optional short header notes for individual focused hunks: `{ hunkId, body }`.
   Use these when a specific hunk needs a label under its file header.
-- **`support[]`** — changed hunks that should stay off the main path. Use it for generated files,
-  lockfiles, snapshots, docs-only changes, and repeated mechanical edits unless they are essential
-  to review. Codiff adds any omitted live-diff hunks to support. Generated-like files are one
-  synthetic hunk per changed section; never split them. Codiff groups generated-only support items
-  automatically, but keep behavior-relevant snapshots or artifacts on the main path. Codiff also
-  recognizes `linguist-generated` and `gitlab-generated` attributes from `.gitattributes`.
-  Codiff shows each `reason` as its own section, and splits a reason with over 40 items by folder.
+- **`support[]`** — changes a reviewer can skim without thinking, as `fileIds` or `hunkIds` with a
+  short `reason`: generated files, lockfiles, snapshots, standalone docs, import-path updates,
+  dependency lists. Schemas, permissions, environment variables, deployment, and instructions a
+  model reads belong in a stop. Codiff shows each `reason` as its own section, and adds any omitted
+  live-diff hunks. Generated-like files are one synthetic hunk per changed section; never split
+  them. Codiff groups generated-only support items automatically, but keep behavior-relevant
+  snapshots or artifacts on the main path. Codiff also recognizes `linguist-generated` and
+  `gitlab-generated` attributes from `.gitattributes`.
   Folder-name detection only applies to `__generated__` and `__snapshots__`; other folder names
   such as `codegen`, `gen`, and `generated` do not imply generated files. Filename rules still apply.
 - **`changeType?` / `commitNote?`** — optional commit composer metadata for committable
@@ -56,9 +64,13 @@ choose.
 
 - Do not provide `added`, `deleted`, `path`, `oldPath`, `status`, `anchor`, `repo`, `source`,
   `generatedAt`, `agent`, or `meta`. Codiff computes those from the live diff.
-- Every changed hunk should appear at most once in either a stop or support. Codiff adds omitted
-  live-diff hunks to support, but a clean document reads better.
-- Order stops by review leverage, not by file path.
+- Place every changed file in one stop or in support. Codiff shows a hunk once, in the first item
+  that has it, and adds omitted hunks to support.
+- Order chapters as the review plan: first what other chapters depend on, then what builds on it,
+  with removals, config and tooling last. When no dependency decides, put the chapter where a
+  mistake costs most first.
+- A chapter follows one feature from its data model through logic to UI, with its tests. Do not
+  collect schemas, UI or tests from several features into one chapter.
 - Similar same-file hunks should usually be one stop with multiple `hunkIds`, not separate
   chapters or stops. Split them only when the reviewer needs different prose for different ideas.
 - A Git hunk boundary is not a walkthrough boundary. Group hunks that only make sense together,

@@ -15,13 +15,25 @@ const CHANGE_TYPES = new Set([
   'docs',
 ]);
 
-const MAX_WALKTHROUGH_CHAPTERS = 6;
-const MAX_WALKTHROUGH_STOPS = 14;
+/**
+ * Safety limits, set well above what the prompt asks for. Stops past the limit
+ * are dropped and their files fall into Support, so an agent that runs a little
+ * over its target must not reach it.
+ */
+const MAX_WALKTHROUGH_CHAPTERS = 20;
+const MAX_WALKTHROUGH_STOPS = 100;
 const MAX_HUNKS_PER_WALKTHROUGH_GROUP = 14;
 
 const hunkGroupProperties = {
   changeType: { enum: [...CHANGE_TYPES], type: 'string' },
   commitNote: { type: 'string' },
+  fileIds: {
+    description:
+      'Repository-relative paths of files whose changes all belong here. Hunks another item names in hunkIds stay with that item.',
+    items: { type: 'string' },
+    minItems: 1,
+    type: 'array',
+  },
   hunkIds: {
     items: { type: 'string' },
     maxItems: MAX_HUNKS_PER_WALKTHROUGH_GROUP,
@@ -77,7 +89,7 @@ const narrativeWalkthroughSchema = {
                 importance: { enum: [...IMPORTANCES], type: 'string' },
                 prose: { type: 'string' },
               },
-              required: ['id', 'hunkIds', 'importance', 'prose'],
+              required: ['id', 'importance', 'prose'],
               type: 'object',
             },
             maxItems: MAX_WALKTHROUGH_STOPS,
@@ -101,7 +113,7 @@ const narrativeWalkthroughSchema = {
           note: { type: 'string' },
           reason: { type: 'string' },
         },
-        required: ['id', 'hunkIds', 'reason'],
+        required: ['id', 'reason'],
         type: 'object',
       },
       type: 'array',
@@ -113,8 +125,8 @@ const narrativeWalkthroughSchema = {
   type: 'object',
 };
 
-// Agent generation only needs the fields that define the review path. Codiff
-// derives support groups and all display metadata from the live diff.
+// Agent generation only needs the fields that place each change on the review
+// path or in support. Codiff derives all display metadata from the live diff.
 const narrativeWalkthroughGenerationSchema = {
   additionalProperties: false,
   properties: {
@@ -130,13 +142,14 @@ const narrativeWalkthroughGenerationSchema = {
             items: {
               additionalProperties: false,
               properties: {
+                fileIds: hunkGroupProperties.fileIds,
                 hunkIds: hunkGroupProperties.hunkIds,
                 id: hunkGroupProperties.id,
                 importance: { enum: [...IMPORTANCES], type: 'string' },
                 prose: { type: 'string' },
                 title: { maxLength: 80, type: 'string' },
               },
-              required: ['id', 'hunkIds', 'importance', 'prose', 'title'],
+              required: ['id', 'importance', 'prose', 'title'],
               type: 'object',
             },
           },
@@ -145,10 +158,22 @@ const narrativeWalkthroughGenerationSchema = {
     },
     focus: narrativeWalkthroughSchema.properties.focus,
     kind: narrativeWalkthroughSchema.properties.kind,
+    support: {
+      items: {
+        additionalProperties: false,
+        properties: {
+          fileIds: hunkGroupProperties.fileIds,
+          reason: { type: 'string' },
+        },
+        required: ['fileIds', 'reason'],
+        type: 'object',
+      },
+      type: 'array',
+    },
     title: narrativeWalkthroughSchema.properties.title,
     version: narrativeWalkthroughSchema.properties.version,
   },
-  required: ['version', 'kind', 'title', 'focus', 'chapters'],
+  required: ['version', 'kind', 'title', 'focus', 'chapters', 'support'],
   type: 'object',
 };
 

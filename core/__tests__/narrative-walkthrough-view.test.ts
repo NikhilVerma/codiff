@@ -338,36 +338,6 @@ test('buildWalkthroughView indexes stops and groups support by reason', () => {
   ]);
 });
 
-test('a large support reason is split by folder without losing a file', () => {
-  const paths = [
-    'README.md',
-    ...Array.from({ length: 30 }, (_, index) => `libs/big/src/a/${index}.ts`),
-    ...Array.from({ length: 30 }, (_, index) => `libs/big/src/b/${index}.ts`),
-    'libs/big/package.json',
-    ...Array.from({ length: 5 }, (_, index) => `libs/small-${index}/index.ts`),
-  ];
-  const base = walkthrough();
-  const view = buildWalkthroughView({
-    ...base,
-    support: paths.map((path) => ({
-      ...group({ hunks: [{ ...appHunk, id: path, path }], id: path }),
-      reason: 'Other changes',
-    })),
-  })!;
-
-  const sections = getWalkthroughSupportSections(view, [], false);
-
-  expect(sections.map(({ items, title }) => [title, items.length])).toEqual([
-    ['libs/big/src/a', 30],
-    ['libs/big/src/b', 30],
-    ['Other files in libs', 6],
-    ['Other changes', 1],
-  ]);
-  expect(sections.flatMap(({ items }) => items.map(({ id }) => id)).toSorted()).toEqual(
-    paths.toSorted(),
-  );
-});
-
 test('buildWalkthroughView preserves cross-file hunk groups in one stop', () => {
   const base = walkthrough();
   const wt: NarrativeWalkthrough = {

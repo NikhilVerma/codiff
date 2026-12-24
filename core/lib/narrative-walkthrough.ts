@@ -36,7 +36,6 @@ type WalkthroughChapterView = Omit<WalkthroughChapter, 'stops'> & {
   stops: ReadonlyArray<WalkthroughStopView>;
 };
 
-/** Support grouped by reason, preserving first-seen order. */
 /** One part of the Support chapter, with its own heading and its own place in the sidebar. */
 export type WalkthroughSupportSection = {
   items: ReadonlyArray<WalkthroughSupportGroup>;
@@ -306,62 +305,12 @@ export const getSupportSectionLineItems = (
 export const isWalkthroughCommittable = (walkthrough: NarrativeWalkthrough): boolean =>
   walkthrough.source.type === 'working-tree';
 
-/** A design choice: more changes than this under one heading are too many to review in one go. */
-const MAX_SUPPORT_SECTION_ITEMS = 40;
-
-/** A design choice: a folder with fewer changes than this joins the rest of its parent folder. */
-const MIN_SUPPORT_SECTION_ITEMS = 5;
-
-type SupportItems = ReadonlyArray<WalkthroughSupportGroup>;
-
-/**
- * A large pull request leaves hundreds of files outside the main path, and one
- * list of them can't be reviewed. `splitSupportByFolder` breaks the list into
- * one section per folder, going deeper where a folder is still too large.
- *
- * `rest` holds the items too few to have a section of their own. The parent
- * folder collects them, so no item is lost and no section has only one file.
- */
-const splitSupportByFolder = (
-  items: SupportItems,
-  folder: ReadonlyArray<string> = [],
-): { rest: SupportItems; sections: ReadonlyArray<{ items: SupportItems; title: string }> } => {
-  if (items.length < MIN_SUPPORT_SECTION_ITEMS) {
-    return { rest: items, sections: [] };
-  }
-  if (folder.length > 0 && items.length <= MAX_SUPPORT_SECTION_ITEMS) {
-    return { rest: [], sections: [{ items, title: folder.join('/') }] };
-  }
-
-  const itemsBySubfolder = Map.groupBy(items, (item): string | undefined => {
-    const folders = (walkthroughItemPaths(item)[0] ?? '').split('/').slice(0, -1);
-    return folders[folder.length];
-  });
-  const rest = [...(itemsBySubfolder.get(undefined) ?? [])];
-  const sections: Array<{ items: SupportItems; title: string }> = [];
-  for (const [subfolder, subfolderItems] of itemsBySubfolder) {
-    if (subfolder !== undefined) {
-      const split = splitSupportByFolder(subfolderItems, [...folder, subfolder]);
-      sections.push(...split.sections);
-      rest.push(...split.rest);
-    }
-  }
-
-  if (folder.length > 0 && rest.length >= MIN_SUPPORT_SECTION_ITEMS) {
-    const title = folder.join('/');
-    sections.push({ items: rest, title: sections.length > 0 ? `Other files in ${title}` : title });
-    return { rest: [], sections };
-  }
-  return { rest, sections };
-};
-
 /**
  * The sidebar and the diff view both show the Support chapter, and a click in
  * one scrolls the other. `getWalkthroughSupportSections` gives both the same
  * sections in the same order.
  *
- * Changes are grouped by the reason they're in Support. A reason with too many
- * changes is split by folder.
+ * Changes are grouped by the reason they're in Support.
  */
 export const getWalkthroughSupportSections = (
   view: WalkthroughView,
@@ -370,15 +319,7 @@ export const getWalkthroughSupportSections = (
 ): ReadonlyArray<WalkthroughSupportSection> => {
   const sections: Array<WalkthroughSupportSection> = [];
   for (const [reason, items] of Map.groupBy(view.support, (item) => item.reason)) {
-    if (items.length <= MAX_SUPPORT_SECTION_ITEMS) {
-      sections.push({ items, title: reason, uncoveredFiles: [] });
-      continue;
-    }
-    const split = splitSupportByFolder(items);
-    sections.push(...split.sections.map((section) => ({ ...section, uncoveredFiles: [] })));
-    if (split.rest.length > 0) {
-      sections.push({ items: split.rest, title: reason, uncoveredFiles: [] });
-    }
+    sections.push({ items, title: reason, uncoveredFiles: [] });
   }
 
   const uncoveredFiles = getUncoveredWalkthroughFiles(files, view, showWhitespace);

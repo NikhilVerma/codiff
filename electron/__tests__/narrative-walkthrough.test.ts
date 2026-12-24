@@ -190,15 +190,15 @@ test('reports only the long-running walkthrough generation phases', async () => 
   expect(runSchema.properties.meta).toBeUndefined();
   expect(runSchema.properties.repo).toBeUndefined();
   expect(runSchema.properties.source).toBeUndefined();
-  expect(runSchema.properties.support).toBeUndefined();
+  expect(runSchema.properties.support.items.required).toEqual(['fileIds', 'reason']);
   expect(runSchema.properties.commit.required).toEqual(['body', 'title']);
   expect(runSchema.properties.commit.type).toContain('null');
 
   const chapters = runSchema.properties.chapters;
   const stopProperties = chapters.items.properties.stops.items.properties;
-  expect(chapters.maxItems).toBe(6);
+  expect(chapters.maxItems).toBe(20);
   expect(chapters.items.properties.title.maxLength).toBe(16);
-  expect(chapters.items.properties.stops.maxItems).toBe(14);
+  expect(chapters.items.properties.stops.maxItems).toBe(100);
   expect(stopProperties.added).toBeUndefined();
   expect(stopProperties.deleted).toBeUndefined();
   expect(stopProperties.path).toBeUndefined();
@@ -345,7 +345,7 @@ test('prompts generated walkthroughs to use deterministic hunk groups', () => {
   });
 
   expect(prompt).toContain('digest has 28 files');
-  expect(prompt).toContain('Aim for 6-9 main-path stops');
+  expect(prompt).toContain('Aim for at most 9 main-path stops');
   expect(prompt).toContain('Define chapters[] in display order');
   expect(prompt).toContain('Default to one review idea per stop');
   expect(prompt).toContain('Every patch hunk contains its own bounded patch excerpt');
@@ -362,7 +362,7 @@ test('prompts generated walkthroughs to use deterministic hunk groups', () => {
   expect(prompt).toContain('Never split them');
   expect(prompt).toContain('main-path them only when they explain behavior');
   expect(prompt).toContain('Put hunkIds in the exact display order');
-  expect(prompt).toContain('automatically places every unreferenced hunk in support');
+  expect(prompt).toContain('every file that is not generated belongs to exactly one stop');
   expect(prompt).toContain('include commit.title and commit.body by default');
 });
 
@@ -1274,7 +1274,7 @@ test('drops stops and support items with unresolvable hunk ids', () => {
   expect(result.support.map((item: any) => item.id)).toEqual(['lock', 'support-2']);
 });
 
-test('drops hunk groups that overlap already-covered hunks', () => {
+test('shows a hunk once, in the first item that names it', () => {
   const input = baseInput();
   input.chapters[0].stops.push({
     hunkIds: ['src/App.tsx:staged:h1', 'wide.py:staged:h1'],
@@ -1290,8 +1290,49 @@ test('drops hunk groups that overlap already-covered hunks', () => {
 
   const result = normalizeNarrativeWalkthrough(input, files);
 
-  expect(result.chapters[0].stops.map((stop: any) => stop.id)).toEqual(['s1', 's6']);
+  expect(result.chapters[0].stops.map((stop: any) => [stop.id, stop.hunkIds])).toEqual([
+    ['s1', ['src/App.tsx:staged:h1']],
+    ['s6', ['src/__tests__/hunkNavigation.test.ts:staged:h1']],
+    ['overlap', ['wide.py:staged:h1']],
+  ]);
   expect(result.support.map((item: any) => item.id)).toEqual(['lock', 'support-2']);
+});
+
+test('a stop takes a whole file, except the hunks another stop names', () => {
+  const input = {
+    ...baseInput(),
+    chapters: [
+      {
+        ...baseInput().chapters[0],
+        stops: [
+          {
+            fileIds: ['wide.py', 'src/App.tsx'],
+            hunkIds: ['wide.py:staged:h3'],
+            id: 'files',
+            importance: 'normal',
+            prose: 'Leads with one hunk, then shows the rest.',
+          },
+          {
+            hunkIds: ['wide.py:staged:h2'],
+            id: 'later',
+            importance: 'critical',
+            prose: 'Names one hunk of the same file.',
+          },
+        ],
+      },
+    ],
+    support: [],
+  };
+
+  const [filesStop, laterStop] = normalizeNarrativeWalkthrough(input, files).chapters[0].stops;
+
+  expect(filesStop.hunkIds).toEqual([
+    'wide.py:staged:h3',
+    'wide.py:staged:h1',
+    'wide.py:staged:h4',
+    'src/App.tsx:staged:h1',
+  ]);
+  expect(laterStop.hunkIds).toEqual(['wide.py:staged:h2']);
 });
 
 test('adds unreferenced live hunks to support so changed code remains visible', () => {
@@ -1462,6 +1503,14 @@ test('rejects a walkthrough when any stop or support hunk id is unresolved', () 
   expect(normalizeNarrativeWalkthrough(input, files).chapters[0].stops).toHaveLength(1);
   expect(() => assertWalkthroughHunkIdsResolve(input, files)).toThrow(
     /^Unresolved hunk ids: src\/__tests__\/hunkNavigation\.test\.ts:\.1, missing\.ts:staged:h1\. This diff's hunk ids: src\/App\.tsx:staged:h1, /,
+  );
+});
+
+test('rejects a walkthrough that places a file outside the diff', () => {
+  const input = { ...baseInput(), support: [{ fileIds: ['gone.ts'], id: 'gone', reason: 'Docs' }] };
+
+  expect(() => assertWalkthroughHunkIdsResolve(input, files)).toThrow(
+    /^Unresolved file ids: gone\.ts\. This diff's files: src\/App\.tsx, /,
   );
 });
 
