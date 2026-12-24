@@ -835,6 +835,8 @@ test('repository digest strictly enforces section and total patch budgets', () =
 
   expect(Math.max(...lengths)).toBeLessThanOrEqual(700);
   expect(lengths.reduce((total, length) => total + length, 0)).toBeLessThanOrEqual(35_000);
+  // The agent has to see some code from every file, including the last ones.
+  expect(Math.min(...lengths)).toBeGreaterThan(300);
 });
 
 test('repository digest keeps summaries separate from bounded hunk patches', () => {

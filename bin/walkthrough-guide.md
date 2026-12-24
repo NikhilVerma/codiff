@@ -25,7 +25,7 @@ choose.
 - **`chapters[].stops[]`** — the main review path. Use at most 2 stops for tiny changes,
   usually at most 3 for focused small changes, and at most 5 for compact multi-part changes.
   Treat these as ceilings, not targets, and use fewer whenever possible. Broader changes can use
-  5-9 stops, but never exceed 14. A stop should represent one review idea and can include up to 14 ordered `hunkIds`.
+  5-9 stops, and changes over 100 files 10-14, but never exceed 14. A stop should represent one review idea and can include up to 14 ordered `hunkIds`.
   Give every stop a concise semantic `title` in roughly 2-6 words, such as
   `"Prevent duplicate payments"` or `"Preserve offline drafts"`. Never use a filename or path
   as the stop title.
@@ -44,6 +44,7 @@ choose.
   synthetic hunk per changed section; never split them. Codiff groups generated-only support items
   automatically, but keep behavior-relevant snapshots or artifacts on the main path. Codiff also
   recognizes `linguist-generated` and `gitlab-generated` attributes from `.gitattributes`.
+  Codiff shows each `reason` as its own section, and splits a reason with over 40 items by folder.
   Folder-name detection only applies to `__generated__` and `__snapshots__`; other folder names
   such as `codegen`, `gen`, and `generated` do not imply generated files. Filename rules still apply.
 - **`changeType?` / `commitNote?`** — optional commit composer metadata for committable

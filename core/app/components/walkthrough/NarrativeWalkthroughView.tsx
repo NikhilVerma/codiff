@@ -13,9 +13,9 @@ import {
   buildCommitModel,
   focusChangedFileForHunks,
   formatWalkthroughFileList,
-  getUncoveredWalkthroughFiles,
   getUncoveredWalkthroughReviewIdentity,
   getWalkthroughRunNote,
+  getWalkthroughSupportSections,
   isWalkthroughCommittable,
   resolveWalkthroughHunkRuns,
   walkthroughItemPaths,
@@ -23,6 +23,7 @@ import {
   walkthroughFileName,
   type WalkthroughView,
   type WalkthroughStopView,
+  type WalkthroughSupportSection,
 } from '../../../lib/narrative-walkthrough.ts';
 import {
   getSectionReviewHunkIds,
@@ -61,17 +62,17 @@ export type WalkthroughBlockScrollTarget = {
 // scrolling must not issue a competing scroll command mid-flight.
 export const getWalkthroughBlockScrollTarget = ({
   activeBlockId,
-  firstSupportBlockId,
   scrollTarget,
+  supportBlockId,
 }: {
   activeBlockId: string | null | undefined;
-  firstSupportBlockId: string | null;
   scrollTarget: NarrativeNavigation['scrollTarget'];
+  supportBlockId: string | null;
 }): WalkthroughBlockScrollTarget | null =>
-  scrollTarget.kind === 'support' && firstSupportBlockId
+  scrollTarget.kind === 'support' && supportBlockId
     ? {
         behavior: 'smooth',
-        blockId: firstSupportBlockId,
+        blockId: supportBlockId,
         request: scrollTarget.nonce,
       }
     : scrollTarget.kind === 'stop' && activeBlockId && scrollTarget.nonce > 0
@@ -118,6 +119,12 @@ type WalkthroughBlockSet = {
   stopIndexByBlockId: ReadonlyMap<string, number>;
 };
 
+type SupportBlockSet = {
+  blocks: ReadonlyArray<ReviewDiffBlock>;
+  firstBlockIdBySection: ReadonlyArray<string>;
+  sectionIndexByBlockId: ReadonlyMap<string, number>;
+};
+
 type WalkthroughNavigationKeyEvent = Pick<
   KeyboardEvent,
   'altKey' | 'ctrlKey' | 'key' | 'metaKey' | 'shiftKey'
@@ -161,6 +168,12 @@ const emptyWalkthroughBlockSet: WalkthroughBlockSet = {
   stopIndexByBlockId: new Map(),
 };
 
+const emptySupportBlockSet: SupportBlockSet = {
+  blocks: [],
+  firstBlockIdBySection: [],
+  sectionIndexByBlockId: new Map(),
+};
+
 // The current-stop accent is not rendered here: it is applied through the
 // `codiff-selected-item` class on the virtualized item container, so the header
 // item's content and version stay stable while scrolling moves the selection.
@@ -176,11 +189,11 @@ function StopHeader({ stop }: { stop: WalkthroughStopView }) {
   );
 }
 
-function SupportHeader() {
+function SupportHeader({ title }: { title: string }) {
   return (
     <div className="wt-stop-block wt-stop-block-header">
       <div className="wt-stage-title-row">
-        <h2 className="wt-stage-title">Support</h2>
+        <h2 className="wt-stage-title">{title}</h2>
         <ImportancePill importance="normal" />
       </div>
       <Narration prose="Supporting changes grouped outside the main sequence." />
@@ -246,49 +259,61 @@ const getBlockReviewTarget = (
 
 const createSupportBlocks = (
   files: ReadonlyArray<ChangedFile>,
-  selected: boolean,
   walkthroughView: WalkthroughView,
+  sections: ReadonlyArray<WalkthroughSupportSection>,
+  selectedSection: number | null,
   showWhitespace: boolean,
-): ReadonlyArray<ReviewDiffBlock> => {
+): SupportBlockSet => {
   const blocks: Array<ReviewDiffBlock> = [];
-  for (const group of walkthroughView.supportByReason) {
-    for (const item of group.files) {
-      getFocusedRunDiffs(item, files).forEach(({ file, note, reviewIdentity }, runIndex) => {
-        const blockId = `walkthrough:support:${item.id}:${runIndex}`;
-        const isFirstBlock = blocks.length === 0;
-        blocks.push({
+  const firstBlockIdBySection: Array<string> = [];
+  const sectionIndexByBlockId = new Map<string, number>();
+
+  sections.forEach((section, sectionIndex) => {
+    const headerSelected = sectionIndex === selectedSection;
+    const sectionBlocks: Array<ReviewDiffBlock> = [
+      ...section.items.flatMap((item) =>
+        getFocusedRunDiffs(item, files).map(({ file, note, reviewIdentity }, runIndex) => {
+          const blockId = `walkthrough:support:${item.id}:${runIndex}`;
+          return {
+            file,
+            headerSelected,
+            id: blockId,
+            itemIdPrefix: blockId,
+            note: note ?? item.note ?? item.reason,
+            reviewIdentity,
+          };
+        }),
+      ),
+      ...section.uncoveredFiles.map((file) => {
+        const blockId = `walkthrough:uncovered:${file.path}`;
+        return {
           file,
-          header: isFirstBlock ? <SupportHeader /> : null,
-          headerSelected: selected,
+          headerSelected,
           id: blockId,
           itemIdPrefix: blockId,
-          note: note ?? item.note ?? group.reason,
-          reviewIdentity,
-        });
-      });
+          note: 'Not included in the generated walkthrough.',
+          reviewIdentity: getUncoveredWalkthroughReviewIdentity(
+            files.find((candidate) => candidate.path === file.path)!,
+            walkthroughView,
+            showWhitespace,
+          ),
+        };
+      }),
+    ];
+
+    // The header sits on the section's first diff. A section whose diffs are
+    // all hidden still gets a header, so its sidebar entry has a place to go.
+    const header = <SupportHeader title={sections.length > 1 ? section.title : 'Support'} />;
+    const [firstBlock = { headerSelected, id: `walkthrough:support:${sectionIndex}:missing` }] =
+      sectionBlocks;
+    firstBlockIdBySection.push(firstBlock.id);
+    for (const block of [{ ...firstBlock, header }, ...sectionBlocks.slice(1)]) {
+      sectionIndexByBlockId.set(block.id, sectionIndex);
+      blocks.push(block);
     }
-  }
+  });
 
-  const uncoveredFiles = getUncoveredWalkthroughFiles(files, walkthroughView, showWhitespace);
-  for (const file of uncoveredFiles) {
-    const blockId = `walkthrough:uncovered:${file.path}`;
-    const isFirstBlock = blocks.length === 0;
-    blocks.push({
-      file,
-      header: isFirstBlock ? <SupportHeader /> : null,
-      headerSelected: selected,
-      id: blockId,
-      itemIdPrefix: blockId,
-      note: 'Not included in the generated walkthrough.',
-      reviewIdentity: getUncoveredWalkthroughReviewIdentity(
-        files.find((candidate) => candidate.path === file.path)!,
-        walkthroughView,
-        showWhitespace,
-      ),
-    });
-  }
-
-  return blocks;
+  return { blocks, firstBlockIdBySection, sectionIndexByBlockId };
 };
 
 function Arc({
@@ -296,16 +321,18 @@ function Arc({
   navigation,
   onShareWalkthrough,
   shareWalkthroughDisabled = false,
-  supportAvailable,
+  supportSectionCount,
   walkthroughView,
 }: {
   committable: boolean;
   navigation: NarrativeNavigation;
   onShareWalkthrough?: () => void;
   shareWalkthroughDisabled?: boolean;
-  supportAvailable: boolean;
+  supportSectionCount: number;
   walkthroughView: WalkthroughView;
 }) {
+  const supportAvailable = supportSectionCount > 0;
+  const hasNextSupportSection = navigation.supportIndex < supportSectionCount - 1;
   const currentIndex =
     navigation.mode === 'stop'
       ? navigation.index
@@ -319,27 +346,31 @@ function Arc({
       if (navigation.index < walkthroughView.sequence.length - 1) {
         navigation.goNext();
       } else if (supportAvailable) {
-        navigation.openSupport();
+        navigation.openSupport(0);
       } else if (committable) {
         navigation.enterCommit();
       }
+    } else if (navigation.mode === 'support' && hasNextSupportSection) {
+      navigation.openSupport(navigation.supportIndex + 1);
     } else if (navigation.mode === 'support' && committable) {
       navigation.enterCommit();
     }
-  }, [committable, navigation, supportAvailable, walkthroughView]);
+  }, [committable, hasNextSupportSection, navigation, supportAvailable, walkthroughView]);
   const goArcPrev = useCallback(() => {
     if (navigation.mode === 'stop') {
       navigation.goPrev();
+    } else if (navigation.mode === 'support' && navigation.supportIndex > 0) {
+      navigation.openSupport(navigation.supportIndex - 1);
     } else if (navigation.mode === 'support') {
       navigation.goStop(walkthroughView.sequence.length - 1);
     } else if (navigation.mode === 'commit') {
       if (supportAvailable) {
-        navigation.openSupport();
+        navigation.openSupport(supportSectionCount - 1);
       } else {
         navigation.goStop(walkthroughView.sequence.length - 1);
       }
     }
-  }, [navigation, supportAvailable, walkthroughView]);
+  }, [navigation, supportAvailable, supportSectionCount, walkthroughView]);
   const canGoPrev =
     navigation.mode === 'stop'
       ? navigation.index > 0
@@ -349,7 +380,7 @@ function Arc({
   const canGoNext =
     navigation.mode === 'stop'
       ? navigation.index < walkthroughView.sequence.length - 1 || supportAvailable || committable
-      : navigation.mode === 'support' && committable;
+      : navigation.mode === 'support' && (hasNextSupportSection || committable);
 
   // The arc never shows a scrollbar; instead it fades the side that has more.
   const updateOverflow = useCallback(() => {
@@ -456,11 +487,11 @@ function Arc({
                 className={`wt-arc-bundle ${
                   navigation.mode === 'support'
                     ? 'current'
-                    : navigation.supportVisited
+                    : navigation.visitedSupport.size === supportSectionCount
                       ? 'visited'
                       : 'upcoming'
                 }`}
-                onClick={navigation.openSupport}
+                onClick={() => navigation.openSupport(0)}
                 title="Review supporting files"
                 type="button"
               >
@@ -553,34 +584,44 @@ export function NarrativeWalkthroughView({
         : emptyWalkthroughBlockSet,
     [files, navigation.index, walkthroughView],
   );
+  const supportSections = useMemo(
+    () =>
+      walkthroughView ? getWalkthroughSupportSections(walkthroughView, files, showWhitespace) : [],
+    [files, showWhitespace, walkthroughView],
+  );
+  const selectedSupportSection = navigation.mode === 'support' ? navigation.supportIndex : null;
   const supportBlocks = useMemo(
     () =>
       walkthroughView
-        ? createSupportBlocks(files, navigation.mode === 'support', walkthroughView, showWhitespace)
-        : [],
-    [files, navigation.mode, showWhitespace, walkthroughView],
+        ? createSupportBlocks(
+            files,
+            walkthroughView,
+            supportSections,
+            selectedSupportSection,
+            showWhitespace,
+          )
+        : emptySupportBlockSet,
+    [files, selectedSupportSection, showWhitespace, supportSections, walkthroughView],
   );
-  const supportAvailable = supportBlocks.length > 0;
-  const firstSupportBlockId = supportBlocks[0]?.id ?? null;
-  const supportBlockIds = useMemo(
-    () => new Set(supportBlocks.map((block) => block.id)),
-    [supportBlocks],
-  );
+  const supportAvailable = supportSections.length > 0;
+  const hasNextSupportSection = navigation.supportIndex < supportSections.length - 1;
   const reviewBlocks = useMemo(
-    () => [...walkthroughBlocks.blocks, ...supportBlocks],
-    [supportBlocks, walkthroughBlocks.blocks],
+    () => [...walkthroughBlocks.blocks, ...supportBlocks.blocks],
+    [supportBlocks.blocks, walkthroughBlocks.blocks],
   );
   const activeBlockId = walkthroughBlocks.firstBlockIdByStop[navigation.scrollTarget.index];
+  const supportBlockId = supportBlocks.firstBlockIdBySection[navigation.scrollTarget.index] ?? null;
   const reviewBlockScrollTarget = getWalkthroughBlockScrollTarget({
     activeBlockId,
-    firstSupportBlockId,
     scrollTarget: navigation.scrollTarget,
+    supportBlockId,
   });
   const handleActiveBlockChange = useCallback(
     (blockId: string) => {
       onActiveReviewTargetChange(getBlockReviewTarget(reviewBlocks, blockId));
-      if (supportBlockIds.has(blockId)) {
-        navigation.syncSupportFromScroll();
+      const supportIndex = supportBlocks.sectionIndexByBlockId.get(blockId);
+      if (supportIndex != null) {
+        navigation.syncSupportFromScroll(supportIndex);
         return;
       }
       const stopIndex = walkthroughBlocks.stopIndexByBlockId.get(blockId);
@@ -588,7 +629,7 @@ export function NarrativeWalkthroughView({
         navigation.syncIndexFromScroll(stopIndex);
       }
     },
-    [navigation, onActiveReviewTargetChange, reviewBlocks, supportBlockIds, walkthroughBlocks],
+    [navigation, onActiveReviewTargetChange, reviewBlocks, supportBlocks, walkthroughBlocks],
   );
   useEffect(() => {
     if (hasStatus) {
@@ -596,17 +637,17 @@ export function NarrativeWalkthroughView({
     } else if (navigation.mode === 'stop') {
       onActiveReviewTargetChange(getBlockReviewTarget(reviewBlocks, activeBlockId));
     } else if (navigation.mode === 'support') {
-      onActiveReviewTargetChange(getBlockReviewTarget(reviewBlocks, firstSupportBlockId));
+      onActiveReviewTargetChange(getBlockReviewTarget(reviewBlocks, supportBlockId));
     } else {
       onActiveReviewTargetChange(null);
     }
   }, [
     activeBlockId,
-    firstSupportBlockId,
     hasStatus,
     navigation.mode,
     onActiveReviewTargetChange,
     reviewBlocks,
+    supportBlockId,
   ]);
 
   // j/k and Ctrl+↑/↓ move between stops, matching the prototype and Codiff's
@@ -634,10 +675,12 @@ export function NarrativeWalkthroughView({
           if (targetIndex < walkthroughView.sequence.length) {
             navigation.goStop(targetIndex);
           } else if (supportAvailable) {
-            navigation.openSupport();
+            navigation.openSupport(0);
           } else if (committable) {
             navigation.enterCommit();
           }
+        } else if (navigation.mode === 'support' && hasNextSupportSection) {
+          navigation.openSupport(navigation.supportIndex + 1);
         } else if (navigation.mode === 'support' && committable) {
           navigation.enterCommit();
         }
@@ -645,18 +688,28 @@ export function NarrativeWalkthroughView({
         event.preventDefault();
         if (navigation.mode === 'stop') {
           navigation.goPrev();
+        } else if (navigation.mode === 'support' && navigation.supportIndex > 0) {
+          navigation.openSupport(navigation.supportIndex - 1);
         } else if (navigation.mode === 'support') {
           navigation.goStop(navigation.index);
         } else if (navigation.mode === 'commit') {
           if (supportAvailable) {
-            navigation.openSupport();
+            navigation.openSupport(supportSections.length - 1);
           } else {
             navigation.goStop(navigation.index);
           }
         }
       }
     },
-    [committable, hasStatus, navigation, supportAvailable, walkthroughView],
+    [
+      committable,
+      hasNextSupportSection,
+      hasStatus,
+      navigation,
+      supportAvailable,
+      supportSections.length,
+      walkthroughView,
+    ],
   );
 
   useEffect(() => {
@@ -684,13 +737,13 @@ export function NarrativeWalkthroughView({
 
   const next = walkthroughView.sequence[navigation.index + 1];
   const supportFiles = formatWalkthroughFileList(
-    supportBlocks.flatMap((block) => (block.file ? [block.file.path] : [])),
+    supportBlocks.blocks.flatMap((block) => (block.file ? [block.file.path] : [])),
   );
   const allStopsVisited =
     walkthroughView.sequence.length > 0 &&
     walkthroughView.sequence.every((stop) => navigation.visited.has(stop.id)) &&
-    (!supportAvailable || navigation.supportVisited);
-  const totalSteps = walkthroughView.sequence.length + (supportAvailable ? 1 : 0);
+    navigation.visitedSupport.size >= supportSections.length;
+  const totalSteps = walkthroughView.sequence.length + supportSections.length;
   const completionAction = allStopsVisited
     ? committable
       ? {
@@ -716,7 +769,7 @@ export function NarrativeWalkthroughView({
         navigation={navigation}
         onShareWalkthrough={onShareWalkthrough}
         shareWalkthroughDisabled={shareWalkthroughDisabled}
-        supportAvailable={supportAvailable}
+        supportSectionCount={supportSections.length}
         walkthroughView={walkthroughView}
       />
 
@@ -771,7 +824,7 @@ export function NarrativeWalkthroughView({
           </span>
         </button>
       ) : navigation.mode === 'stop' && supportAvailable ? (
-        <button className="wt-upnext" onClick={navigation.openSupport} type="button">
+        <button className="wt-upnext" onClick={() => navigation.openSupport(0)} type="button">
           <span className="wt-upnext-action">
             <span className="wt-upnext-main">
               <span className="wt-upnext-label">Next:</span>{' '}
@@ -789,6 +842,25 @@ export function NarrativeWalkthroughView({
             <span className="wt-upnext-main">
               <span className="wt-upnext-label">End of sequence:</span>{' '}
               <span className="wt-upnext-title">Commit the change</span>
+            </span>
+            <ArrowRight size={17} />
+          </span>
+        </button>
+      ) : navigation.mode === 'support' && hasNextSupportSection ? (
+        <button
+          className="wt-upnext"
+          onClick={() => navigation.openSupport(navigation.supportIndex + 1)}
+          type="button"
+        >
+          <span className="wt-upnext-action">
+            <span className="wt-upnext-main">
+              <span className="wt-upnext-label">Next:</span>{' '}
+              <span className="wt-upnext-title">
+                {supportSections[navigation.supportIndex + 1].title}
+              </span>
+            </span>
+            <span className="wt-upnext-file">
+              Support {navigation.supportIndex + 2} of {supportSections.length}
             </span>
             <ArrowRight size={17} />
           </span>

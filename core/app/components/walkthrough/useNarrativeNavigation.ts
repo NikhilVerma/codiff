@@ -36,6 +36,7 @@ export const useNarrativeNavigation = (
   // and a mode change derived from scrolling can never resurface an
   // already-handled request as a new one.
   const [scrollTarget, setScrollTarget] = useState<{
+    /** The position of the stop, or of the section when `kind` is `support`. */
     index: number;
     kind: 'stop' | 'support';
     nonce: number;
@@ -44,7 +45,8 @@ export const useNarrativeNavigation = (
     kind: 'stop',
     nonce: 0,
   });
-  const [supportVisited, setSupportVisited] = useState(false);
+  const [supportIndex, setSupportIndex] = useState(0);
+  const [visitedSupport, setVisitedSupport] = useState<ReadonlySet<number>>(() => new Set());
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => {
     const stopId = firstStopId(walkthrough);
     return new Set(stopId ? [stopId] : []);
@@ -68,7 +70,10 @@ export const useNarrativeNavigation = (
     index: number;
     walkthrough: NarrativeWalkthrough | null;
   } | null>(null);
-  const pendingSupportScrollRef = useRef<{ walkthrough: NarrativeWalkthrough | null } | null>(null);
+  const pendingSupportScrollRef = useRef<{
+    index: number;
+    walkthrough: NarrativeWalkthrough | null;
+  } | null>(null);
 
   const setCommitSubject = useCallback((value: string) => {
     commitSubjectDirtyRef.current = true;
@@ -94,7 +99,8 @@ export const useNarrativeNavigation = (
       setMode('stop');
       setIndex(0);
       setScrollTarget({ index: 0, kind: 'stop', nonce: 0 });
-      setSupportVisited(false);
+      setSupportIndex(0);
+      setVisitedSupport(new Set());
       const stopId = firstStopId(walkthrough);
       setVisited(new Set(stopId ? [stopId] : []));
     }
@@ -217,32 +223,51 @@ export const useNarrativeNavigation = (
     pendingSupportScrollRef.current = null;
   }, []);
 
-  const openSupport = useCallback(() => {
-    leaveStopMode();
-    if (walkthroughView?.sequence.length) {
-      setIndex(walkthroughView.sequence.length - 1);
-    }
+  const showSupportSection = useCallback((target: number) => {
     setMode('support');
-    pendingSupportScrollRef.current = { walkthrough };
-    setScrollTarget((current) => ({ ...current, kind: 'support', nonce: current.nonce + 1 }));
-    setSupportVisited(true);
-  }, [walkthrough, walkthroughView, leaveStopMode]);
+    setSupportIndex(target);
+    setVisitedSupport((current) => (current.has(target) ? current : new Set([...current, target])));
+  }, []);
+
+  const openSupport = useCallback(
+    (target: number) => {
+      leaveStopMode();
+      if (walkthroughView?.sequence.length) {
+        setIndex(walkthroughView.sequence.length - 1);
+      }
+      showSupportSection(target);
+      pendingSupportScrollRef.current = { index: target, walkthrough };
+      setScrollTarget((current) => ({
+        index: target,
+        kind: 'support',
+        nonce: current.nonce + 1,
+      }));
+    },
+    [walkthrough, walkthroughView, leaveStopMode, showSupportSection],
+  );
 
   // Scrolling across a support block while a clicked stop is still being
   // scrolled to must not hijack the flight into support mode; the lock is
   // released when the target stop is reached or by direct user scroll input.
-  const syncSupportFromScroll = useCallback(() => {
-    const pendingStop = pendingStopScrollRef.current;
-    if (pendingStop) {
-      if (pendingStop.walkthrough === walkthrough) {
+  // The same goes for the sections passed on the way to a clicked section.
+  const syncSupportFromScroll = useCallback(
+    (target: number) => {
+      const pendingStop = pendingStopScrollRef.current;
+      if (pendingStop) {
+        if (pendingStop.walkthrough === walkthrough) {
+          return;
+        }
+        pendingStopScrollRef.current = null;
+      }
+      const pendingSupport = pendingSupportScrollRef.current;
+      if (pendingSupport?.walkthrough === walkthrough && pendingSupport.index !== target) {
         return;
       }
-      pendingStopScrollRef.current = null;
-    }
-    pendingSupportScrollRef.current = null;
-    setMode('support');
-    setSupportVisited(true);
-  }, [walkthrough]);
+      pendingSupportScrollRef.current = null;
+      showSupportSection(target);
+    },
+    [walkthrough, showSupportSection],
+  );
 
   const enterCommit = useCallback(() => {
     leaveStopMode();
@@ -291,12 +316,13 @@ export const useNarrativeNavigation = (
     scrollTarget,
     setCommitBody,
     setCommitSubject,
-    supportVisited,
+    supportIndex,
     syncIndexFromScroll,
     syncSupportFromScroll,
     toggleCommitFile,
     toggleCommitGroup,
     visited,
+    visitedSupport,
     walkthroughView,
   };
 };

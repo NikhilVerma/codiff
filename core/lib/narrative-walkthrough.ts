@@ -37,9 +37,12 @@ type WalkthroughChapterView = Omit<WalkthroughChapter, 'stops'> & {
 };
 
 /** Support grouped by reason, preserving first-seen order. */
-type WalkthroughSupportReason = {
-  files: ReadonlyArray<WalkthroughSupportGroup>;
-  reason: string;
+/** One part of the Support chapter, with its own heading and its own place in the sidebar. */
+export type WalkthroughSupportSection = {
+  items: ReadonlyArray<WalkthroughSupportGroup>;
+  title: string;
+  /** Changes in the live diff that the walkthrough doesn't mention, such as ones made after it. */
+  uncoveredFiles: ReadonlyArray<ChangedFile>;
 };
 
 /** Everything a narrative walkthrough needs to render. */
@@ -47,7 +50,6 @@ export type WalkthroughView = {
   chapters: ReadonlyArray<WalkthroughChapterView>;
   sequence: ReadonlyArray<WalkthroughStopView>;
   support: ReadonlyArray<WalkthroughSupportGroup>;
-  supportByReason: ReadonlyArray<WalkthroughSupportReason>;
 };
 
 export type WalkthroughFileList = {
@@ -286,38 +288,104 @@ export const getUncoveredWalkthroughFiles = (
   });
 };
 
-export const getUncoveredWalkthroughFileLineItems = (
-  files: ReadonlyArray<ChangedFile>,
-  view: WalkthroughView,
+export const getSupportSectionLineItems = (
+  section: WalkthroughSupportSection,
   showWhitespace: boolean,
-): ReadonlyArray<{ added: number; deleted: number; path: string }> =>
-  getUncoveredWalkthroughFiles(files, view, showWhitespace).map((file) => {
+): ReadonlyArray<{ added: number; deleted: number; path: string }> => [
+  ...section.items.flatMap((item) => item.hunks),
+  ...section.uncoveredFiles.map((file) => {
     const lineCount = getDiffLineCount(file, showWhitespace);
     return {
       added: lineCount.countable ? lineCount.additions : 0,
       deleted: lineCount.countable ? lineCount.deletions : 0,
       path: file.path,
     };
-  });
+  }),
+];
 
 export const isWalkthroughCommittable = (walkthrough: NarrativeWalkthrough): boolean =>
   walkthrough.source.type === 'working-tree';
 
-const groupSupportByReason = (
-  support: ReadonlyArray<WalkthroughSupportGroup>,
-): ReadonlyArray<WalkthroughSupportReason> => {
-  const groups: Array<{ files: Array<WalkthroughSupportGroup>; reason: string }> = [];
-  const byReason = new Map<string, { files: Array<WalkthroughSupportGroup>; reason: string }>();
-  for (const item of support) {
-    let group = byReason.get(item.reason);
-    if (!group) {
-      group = { files: [], reason: item.reason };
-      byReason.set(item.reason, group);
-      groups.push(group);
-    }
-    group.files.push(item);
+/** A design choice: more changes than this under one heading are too many to review in one go. */
+const MAX_SUPPORT_SECTION_ITEMS = 40;
+
+/** A design choice: a folder with fewer changes than this joins the rest of its parent folder. */
+const MIN_SUPPORT_SECTION_ITEMS = 5;
+
+type SupportItems = ReadonlyArray<WalkthroughSupportGroup>;
+
+/**
+ * A large pull request leaves hundreds of files outside the main path, and one
+ * list of them can't be reviewed. `splitSupportByFolder` breaks the list into
+ * one section per folder, going deeper where a folder is still too large.
+ *
+ * `rest` holds the items too few to have a section of their own. The parent
+ * folder collects them, so no item is lost and no section has only one file.
+ */
+const splitSupportByFolder = (
+  items: SupportItems,
+  folder: ReadonlyArray<string> = [],
+): { rest: SupportItems; sections: ReadonlyArray<{ items: SupportItems; title: string }> } => {
+  if (items.length < MIN_SUPPORT_SECTION_ITEMS) {
+    return { rest: items, sections: [] };
   }
-  return groups;
+  if (folder.length > 0 && items.length <= MAX_SUPPORT_SECTION_ITEMS) {
+    return { rest: [], sections: [{ items, title: folder.join('/') }] };
+  }
+
+  const itemsBySubfolder = Map.groupBy(items, (item): string | undefined => {
+    const folders = (walkthroughItemPaths(item)[0] ?? '').split('/').slice(0, -1);
+    return folders[folder.length];
+  });
+  const rest = [...(itemsBySubfolder.get(undefined) ?? [])];
+  const sections: Array<{ items: SupportItems; title: string }> = [];
+  for (const [subfolder, subfolderItems] of itemsBySubfolder) {
+    if (subfolder !== undefined) {
+      const split = splitSupportByFolder(subfolderItems, [...folder, subfolder]);
+      sections.push(...split.sections);
+      rest.push(...split.rest);
+    }
+  }
+
+  if (folder.length > 0 && rest.length >= MIN_SUPPORT_SECTION_ITEMS) {
+    const title = folder.join('/');
+    sections.push({ items: rest, title: sections.length > 0 ? `Other files in ${title}` : title });
+    return { rest: [], sections };
+  }
+  return { rest, sections };
+};
+
+/**
+ * The sidebar and the diff view both show the Support chapter, and a click in
+ * one scrolls the other. `getWalkthroughSupportSections` gives both the same
+ * sections in the same order.
+ *
+ * Changes are grouped by the reason they're in Support. A reason with too many
+ * changes is split by folder.
+ */
+export const getWalkthroughSupportSections = (
+  view: WalkthroughView,
+  files: ReadonlyArray<ChangedFile>,
+  showWhitespace: boolean,
+): ReadonlyArray<WalkthroughSupportSection> => {
+  const sections: Array<WalkthroughSupportSection> = [];
+  for (const [reason, items] of Map.groupBy(view.support, (item) => item.reason)) {
+    if (items.length <= MAX_SUPPORT_SECTION_ITEMS) {
+      sections.push({ items, title: reason, uncoveredFiles: [] });
+      continue;
+    }
+    const split = splitSupportByFolder(items);
+    sections.push(...split.sections.map((section) => ({ ...section, uncoveredFiles: [] })));
+    if (split.rest.length > 0) {
+      sections.push({ items: split.rest, title: reason, uncoveredFiles: [] });
+    }
+  }
+
+  const uncoveredFiles = getUncoveredWalkthroughFiles(files, view, showWhitespace);
+  if (uncoveredFiles.length > 0) {
+    sections.push({ items: [], title: 'Not in the walkthrough', uncoveredFiles });
+  }
+  return sections;
 };
 
 /** Build the walkthrough view-model with globally indexed stops. */
@@ -344,7 +412,6 @@ export const buildWalkthroughView = (walkthrough: NarrativeWalkthrough): Walkthr
     chapters,
     sequence,
     support: walkthrough.support,
-    supportByReason: groupSupportByReason(walkthrough.support),
   };
 };
 

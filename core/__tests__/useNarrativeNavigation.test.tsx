@@ -114,17 +114,17 @@ test('support navigation holds support mode until the support block is reached',
   });
   expect(getNavigation().index).toBe(2);
   await act(async () => {
-    getNavigation().openSupport();
+    getNavigation().openSupport(0);
   });
   expect(getNavigation().mode).toBe('support');
-  expect(getNavigation().supportVisited).toBe(true);
+  expect([...getNavigation().visitedSupport]).toEqual([0]);
   await act(async () => {
     getNavigation().syncIndexFromScroll(1);
   });
   expect(getNavigation().mode).toBe('support');
   expect(getNavigation().index).toBe(2);
   await act(async () => {
-    getNavigation().syncSupportFromScroll();
+    getNavigation().syncSupportFromScroll(0);
   });
   expect(getNavigation().mode).toBe('support');
   await act(async () => {
@@ -155,7 +155,7 @@ test('scrolling across support blocks does not hijack a pending stop scroll', as
   });
   expect(getNavigation().mode).toBe('stop');
   await act(async () => {
-    getNavigation().syncSupportFromScroll();
+    getNavigation().syncSupportFromScroll(0);
   });
   expect(getNavigation().mode).toBe('stop');
   expect(getNavigation().index).toBe(1);
@@ -163,7 +163,7 @@ test('scrolling across support blocks does not hijack a pending stop scroll', as
     getNavigation().syncIndexFromScroll(1);
   });
   await act(async () => {
-    getNavigation().syncSupportFromScroll();
+    getNavigation().syncSupportFromScroll(0);
   });
   expect(getNavigation().mode).toBe('support');
 });
@@ -189,11 +189,43 @@ test('stop and support scroll requests share one monotonic nonce sequence', asyn
   });
   expect(getNavigation().scrollTarget).toEqual({ index: 2, kind: 'stop', nonce: 1 });
   await act(async () => {
-    getNavigation().openSupport();
+    getNavigation().openSupport(0);
   });
   expect(getNavigation().scrollTarget).toMatchObject({ kind: 'support', nonce: 2 });
   await act(async () => {
     getNavigation().goStop(0);
   });
   expect(getNavigation().scrollTarget).toEqual({ index: 0, kind: 'stop', nonce: 3 });
+});
+
+test('sections passed on the way to a clicked support section stay unvisited', async () => {
+  const navigationRef: { current: NarrativeNavigation | null } = {
+    current: null,
+  };
+  const getNavigation = () => {
+    if (!navigationRef.current) {
+      throw new Error('Navigation did not render.');
+    }
+    return navigationRef.current;
+  };
+
+  await using _view = await renderReact(
+    <NavigationHarness onNavigation={(next) => (navigationRef.current = next)} />,
+  );
+
+  await act(async () => {
+    getNavigation().openSupport(3);
+  });
+  await act(async () => {
+    getNavigation().syncSupportFromScroll(1);
+  });
+  expect(getNavigation().supportIndex).toBe(3);
+  expect([...getNavigation().visitedSupport]).toEqual([3]);
+  await act(async () => {
+    getNavigation().syncSupportFromScroll(3);
+  });
+  await act(async () => {
+    getNavigation().syncSupportFromScroll(4);
+  });
+  expect(getNavigation().supportIndex).toBe(4);
 });

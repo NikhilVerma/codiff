@@ -47,6 +47,7 @@ const {
 const MAX_PROSE_CHARS = 4_000;
 const MAX_TOTAL_PATCH_CHARS = 60_000;
 const MAX_LARGE_TOTAL_PATCH_CHARS = 35_000;
+const MAX_HUGE_TOTAL_PATCH_CHARS = 120_000;
 const MAX_SMALL_SECTION_PATCH_CHARS = 8_000;
 const MAX_SECTION_PATCH_CHARS = 2_500;
 const MAX_LARGE_SECTION_PATCH_CHARS = 700;
@@ -57,6 +58,8 @@ const INCLUDED_WALKTHROUGH_HUNKS = 12;
 const TIMEOUT_MS_PER_EXTRA_FILE = 1_000;
 const TIMEOUT_MS_PER_EXTRA_HUNK = 2_000;
 const LARGE_WALKTHROUGH_HUNK_THRESHOLD = 100;
+/** A design choice. Above this many files, the agent reads more code and can write more stops. */
+const HUGE_WALKTHROUGH_FILE_THRESHOLD = 100;
 const WALKTHROUGH_CACHE_KEY_VERSION = 1;
 
 /** @param {unknown} value @param {string} [fallback] */
@@ -569,9 +572,6 @@ const buildPatchExcerpt = (patch, maxLength) =>
       ? patch.slice(0, maxLength)
       : `${patch.slice(0, maxLength - 1)}…`;
 
-/** @param {number} start @param {number} end */
-const formatPromptLineRange = (start, end) => (start === end ? `${start}` : `${start}-${end}`);
-
 /**
  * @param {ReturnType<typeof getSectionWalkthroughHunks>[number]} hunk
  * @param {string} id
@@ -594,8 +594,6 @@ const buildPromptHunkInput = (hunk, id, patch = '') => {
     header: hunk.header,
     id,
     kind: 'patch',
-    newLines: formatPromptLineRange(hunk.additionStart, hunk.additionEnd),
-    oldLines: formatPromptLineRange(hunk.deletionStart, hunk.deletionEnd),
     patch,
   };
 };
@@ -605,7 +603,10 @@ const getPromptPatchBudgets = (fileCount) =>
   fileCount > 32
     ? {
         section: MAX_LARGE_SECTION_PATCH_CHARS,
-        total: MAX_LARGE_TOTAL_PATCH_CHARS,
+        total:
+          fileCount > HUGE_WALKTHROUGH_FILE_THRESHOLD
+            ? MAX_HUGE_TOTAL_PATCH_CHARS
+            : MAX_LARGE_TOTAL_PATCH_CHARS,
       }
     : fileCount > 8
       ? {
@@ -646,6 +647,7 @@ const buildPromptInput = (state) => {
   const hunkIdByAlias = new Map();
   let nextHunkAlias = 1;
   let remainingPatchBudget = patchBudget.total;
+  let remainingSections = state.files.reduce((total, file) => total + file.sections.length, 0);
 
   const input = {
     branch: state.branch,
@@ -663,7 +665,13 @@ const buildPromptInput = (state) => {
         path: file.path,
         sections: file.sections.map((section) => {
           const sectionHunks = getSectionWalkthroughHunks(file, section);
-          let remainingSectionPatchBudget = Math.min(remainingPatchBudget, patchBudget.section);
+          // Each section gets an equal share of what's left. Otherwise the first files use up the
+          // budget, and the agent sees no code from the rest.
+          let remainingSectionPatchBudget = Math.min(
+            Math.floor(remainingPatchBudget / remainingSections),
+            patchBudget.section,
+          );
+          remainingSections -= 1;
           const hunks = sectionHunks.map((hunk, index) => {
             const alias = `h${nextHunkAlias}`;
             nextHunkAlias += 1;
@@ -673,7 +681,8 @@ const buildPromptInput = (state) => {
             );
             const patchExcerpt = isSyntheticWalkthroughHunk(hunk)
               ? ''
-              : buildPatchExcerpt(hunk.patch || '', fairPatchBudget);
+              : // The digest lists the hunk's header on its own, so the excerpt starts at the code.
+                buildPatchExcerpt((hunk.patch || '').replace(/^@@.*\n/, ''), fairPatchBudget);
             remainingSectionPatchBudget -= patchExcerpt.length;
             remainingPatchBudget -= patchExcerpt.length;
             return buildPromptHunkInput(hunk, alias, patchExcerpt);
@@ -834,7 +843,9 @@ const buildWalkthroughSizingGuidance = (state) => {
           ? 'Use at most 5 main-path stops'
           : fileCount <= 16
             ? 'Aim for 5-9 main-path stops'
-            : 'Aim for 6-9 main-path stops';
+            : fileCount <= HUGE_WALKTHROUGH_FILE_THRESHOLD
+              ? 'Aim for 6-9 main-path stops'
+              : `Aim for 10-${MAX_WALKTHROUGH_STOPS} main-path stops`;
   const chapterInstruction =
     fileCount <= 2
       ? 'Use 1 story chapter'

@@ -6,11 +6,12 @@ import { renderInlineMarkdown } from '../../../lib/markdown.tsx';
 import {
   buildCommitModel,
   formatWalkthroughFileLineRows,
-  getUncoveredWalkthroughFileLineItems,
+  getSupportSectionLineItems,
+  getWalkthroughSupportSections,
   isWalkthroughCommittable,
   walkthroughItemTitleFallback,
-  type WalkthroughView,
   type WalkthroughStopView,
+  type WalkthroughSupportSection,
 } from '../../../lib/narrative-walkthrough.ts';
 import type { ChangedFile, NarrativeWalkthrough } from '../../../types.ts';
 import { ChapterIcon } from './parts.tsx';
@@ -87,31 +88,18 @@ function TocStop({
   );
 }
 
-function SupportingFilesStop({
-  files,
+function SupportChapter({
   navigation,
+  sections,
   showWhitespace,
-  walkthroughView,
 }: {
-  files: ReadonlyArray<ChangedFile>;
   navigation: NarrativeNavigation;
+  sections: ReadonlyArray<WalkthroughSupportSection>;
   showWhitespace: boolean;
-  walkthroughView: WalkthroughView;
 }) {
-  const uncoveredFiles = getUncoveredWalkthroughFileLineItems(
-    files,
-    walkthroughView,
-    showWhitespace,
-  );
-  if (walkthroughView.support.length === 0 && uncoveredFiles.length === 0) {
+  if (sections.length === 0) {
     return null;
   }
-  const current = navigation.mode === 'support';
-  const isDone = navigation.supportVisited && !current;
-  const fileRows = formatWalkthroughFileLineRows([
-    ...walkthroughView.support.flatMap((item) => item.hunks),
-    ...uncoveredFiles,
-  ]);
   return (
     <div className="wt-toc-chapter">
       <div className="wt-toc-chapter-head">
@@ -121,27 +109,43 @@ function SupportingFilesStop({
         <span className="wt-toc-chapter-title">Support</span>
       </div>
       <div className="wt-toc-stops">
-        <button
-          className={`wt-toc-stop${current ? ' current' : ''}${isDone ? ' visited' : ''}`}
-          onClick={navigation.openSupport}
-          title="Changed alongside the main walkthrough"
-          type="button"
-        >
-          <span className="wt-toc-rail">
-            {isDone ? (
-              <span className="wt-toc-node done">
-                <Check size={8} weight="bold" />
+        {sections.map((section, index) => {
+          const current = navigation.mode === 'support' && navigation.supportIndex === index;
+          const isDone = navigation.visitedSupport.has(index) && !current;
+          return (
+            <button
+              className={`wt-toc-stop${current ? ' current' : ''}${isDone ? ' visited' : ''}`}
+              key={`${index}:${section.title}`}
+              onClick={() => navigation.openSupport(index)}
+              title={section.title}
+              type="button"
+            >
+              <span className="wt-toc-rail">
+                {isDone ? (
+                  <span className="wt-toc-node done">
+                    <Check size={8} weight="bold" />
+                  </span>
+                ) : (
+                  <span className={`wt-toc-node${current ? ' current' : ''}`}>
+                    {current ? <span className="wt-toc-node-pulse" /> : null}
+                  </span>
+                )}
               </span>
-            ) : (
-              <span className={`wt-toc-node${current ? ' current' : ''}`}>
-                {current ? <span className="wt-toc-node-pulse" /> : null}
+              <span className="wt-toc-main">
+                {sections.length > 1 ? (
+                  <span className="wt-toc-title-row">
+                    <span className="wt-toc-title">{section.title}</span>
+                  </span>
+                ) : null}
+                <TocFileRows
+                  files={formatWalkthroughFileLineRows(
+                    getSupportSectionLineItems(section, showWhitespace),
+                  )}
+                />
               </span>
-            )}
-          </span>
-          <span className="wt-toc-main">
-            <TocFileRows files={fileRows} />
-          </span>
-        </button>
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -209,11 +213,10 @@ export function NarrativeSidebar({
             </div>
           </div>
         ))}
-        <SupportingFilesStop
-          files={files}
+        <SupportChapter
           navigation={navigation}
+          sections={getWalkthroughSupportSections(walkthroughView, files, showWhitespace)}
           showWhitespace={showWhitespace}
-          walkthroughView={walkthroughView}
         />
         {committable && commitFiles ? (
           <div className="wt-toc-chapter">

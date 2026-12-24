@@ -14,8 +14,9 @@ import {
   formatWalkthroughFileLineRows,
   formatWalkthroughFileList,
   getCommitSelectionPaths,
-  getUncoveredWalkthroughFileLineItems,
+  getSupportSectionLineItems,
   getUncoveredWalkthroughFiles,
+  getWalkthroughSupportSections,
   getUncoveredWalkthroughReviewIdentity,
   getWalkthroughRunNote,
   isWalkthroughCommittable,
@@ -236,15 +237,15 @@ test('walkthrough scrolling skips the initial stop but keeps explicit navigation
   expect(
     getWalkthroughBlockScrollTarget({
       activeBlockId: 'walkthrough:first',
-      firstSupportBlockId: null,
       scrollTarget: { index: 0, kind: 'stop', nonce: 0 },
+      supportBlockId: null,
     }),
   ).toBeNull();
   expect(
     getWalkthroughBlockScrollTarget({
       activeBlockId: 'walkthrough:first',
-      firstSupportBlockId: null,
       scrollTarget: { index: 0, kind: 'stop', nonce: 1 },
+      supportBlockId: null,
     }),
   ).toEqual({
     behavior: 'smooth',
@@ -254,8 +255,8 @@ test('walkthrough scrolling skips the initial stop but keeps explicit navigation
   expect(
     getWalkthroughBlockScrollTarget({
       activeBlockId: 'walkthrough:first',
-      firstSupportBlockId: 'walkthrough:support',
       scrollTarget: { index: 0, kind: 'support', nonce: 2 },
+      supportBlockId: 'walkthrough:support',
     }),
   ).toEqual({
     behavior: 'smooth',
@@ -269,8 +270,8 @@ test('walkthrough scroll targets track explicit navigation, not scroll-derived m
   // mode but must not surface a support target with a fresh request.
   const stopTarget = getWalkthroughBlockScrollTarget({
     activeBlockId: 'walkthrough:first',
-    firstSupportBlockId: 'walkthrough:support',
     scrollTarget: { index: 0, kind: 'stop', nonce: 3 },
+    supportBlockId: 'walkthrough:support',
   });
   expect(stopTarget).toEqual({
     behavior: 'smooth',
@@ -280,8 +281,8 @@ test('walkthrough scroll targets track explicit navigation, not scroll-derived m
   expect(
     getWalkthroughBlockScrollTarget({
       activeBlockId: null,
-      firstSupportBlockId: 'walkthrough:support',
       scrollTarget: { index: 0, kind: 'support', nonce: 4 },
+      supportBlockId: 'walkthrough:support',
     }),
   ).toEqual({
     behavior: 'smooth',
@@ -331,7 +332,40 @@ test('buildWalkthroughView indexes stops and groups support by reason', () => {
     ['s1'],
     ['s2'],
   ]);
-  expect(view.supportByReason.map((support) => support.reason)).toEqual(['Lockfile', 'Mechanical']);
+  expect(getWalkthroughSupportSections(view, [], false).map(({ title }) => title)).toEqual([
+    'Lockfile',
+    'Mechanical',
+  ]);
+});
+
+test('a large support reason is split by folder without losing a file', () => {
+  const paths = [
+    'README.md',
+    ...Array.from({ length: 30 }, (_, index) => `libs/big/src/a/${index}.ts`),
+    ...Array.from({ length: 30 }, (_, index) => `libs/big/src/b/${index}.ts`),
+    'libs/big/package.json',
+    ...Array.from({ length: 5 }, (_, index) => `libs/small-${index}/index.ts`),
+  ];
+  const base = walkthrough();
+  const view = buildWalkthroughView({
+    ...base,
+    support: paths.map((path) => ({
+      ...group({ hunks: [{ ...appHunk, id: path, path }], id: path }),
+      reason: 'Other changes',
+    })),
+  })!;
+
+  const sections = getWalkthroughSupportSections(view, [], false);
+
+  expect(sections.map(({ items, title }) => [title, items.length])).toEqual([
+    ['libs/big/src/a', 30],
+    ['libs/big/src/b', 30],
+    ['Other files in libs', 6],
+    ['Other changes', 1],
+  ]);
+  expect(sections.flatMap(({ items }) => items.map(({ id }) => id)).toSorted()).toEqual(
+    paths.toSorted(),
+  );
 });
 
 test('buildWalkthroughView preserves cross-file hunk groups in one stop', () => {
@@ -525,9 +559,9 @@ test('uncovered walkthrough files keep visible non-hunk sections in support fall
   expect(uncoveredFiles[0].sections.map((section) => section.id)).toEqual([
     'public/logo.png:staged',
   ]);
-  expect(getUncoveredWalkthroughFileLineItems(files, view, false)).toEqual([
-    { added: 0, deleted: 0, path: 'public/logo.png' },
-  ]);
+  expect(
+    getSupportSectionLineItems(getWalkthroughSupportSections(view, files, false).at(-1)!, false),
+  ).toEqual([{ added: 0, deleted: 0, path: 'public/logo.png' }]);
 });
 
 test('covered synthetic hunks do not reappear in support fallback', () => {
@@ -825,9 +859,9 @@ test('uncovered walkthrough files preserve uncovered hunks from partially covere
   expect(
     parseSectionDiffWithOptions(uncoveredFiles[0], uncoveredFiles[0].sections[0], false).hunks,
   ).toHaveLength(2);
-  expect(getUncoveredWalkthroughFileLineItems([file], view, false)).toEqual([
-    { added: 2, deleted: 2, path: file.path },
-  ]);
+  expect(
+    getSupportSectionLineItems(getWalkthroughSupportSections(view, [file], false).at(-1)!, false),
+  ).toEqual([{ added: 2, deleted: 2, path: file.path }]);
 });
 
 test('uncovered walkthrough file fingerprints change with the uncovered hunk set', () => {
